@@ -15,11 +15,42 @@ internal static class VerifiedPackageSlice
 	/// including a file published first by a concurrent compiler.
 	/// A mismatch is never repaired by overwriting another build's input.
 	/// </summary>
-	internal static string Extract(CvlArchive archive, int sectorIndex, CvlSectorRange range, string outputPath,
-		string packageId, string version, string artifactName)
+	/// <param name="archive">
+	/// The verified archive containing the selected slice.
+	/// </param>
+	/// <param name="sectorIndex">
+	/// The sector holding the slice bytes.
+	/// </param>
+	/// <param name="range">
+	/// The slice range within the sector.
+	/// </param>
+	/// <param name="outputPath">
+	/// The destination path for the extracted artifact.
+	/// </param>
+	/// <param name="packageId">
+	/// The package identifier used in diagnostics.
+	/// </param>
+	/// <param name="version">
+	/// The package version used in diagnostics.
+	/// </param>
+	/// <param name="artifactName">
+	/// The artifact name used in diagnostics.
+	/// </param>
+	/// <returns>
+	/// The lowercase SHA-256 fingerprint of the verified artifact bytes.
+	/// </returns>
+	internal static string Extract(
+		CvlArchive archive,
+		int sectorIndex,
+		CvlSectorRange range,
+		string outputPath,
+		string packageId,
+		string version,
+		string artifactName)
 	{
 		int length;
 		ulong absoluteOffset;
+
 		try
 		{
 			length = checked((int)range.Length);
@@ -27,18 +58,22 @@ internal static class VerifiedPackageSlice
 		}
 		catch (OverflowException ex)
 		{
-			throw new PackageException(PackageDiagnosticIds.ArtifactRangeTooLarge,
-				$"{artifactName} for '{packageId}@{version}' has an unsupported range.", ex.Message);
+			var rangeMessage = $"{artifactName} for '{packageId}@{version}' has an unsupported range.";
+
+			throw new PackageException(PackageDiagnosticIds.ArtifactRangeTooLarge, rangeMessage, ex.Message);
 		}
 
 		var bytes = archive.GetRawSlice(absoluteOffset, length);
 		var fingerprint = Convert.ToHexStringLower(SHA256.HashData(bytes));
+
 		if (!File.Exists(outputPath))
 		{
 			var temporaryPath = outputPath + ".tmp_" + Guid.NewGuid().ToString("N");
+
 			try
 			{
 				File.WriteAllBytes(temporaryPath, bytes.ToArray());
+
 				try
 				{
 					File.Move(temporaryPath, outputPath);
@@ -51,11 +86,14 @@ internal static class VerifiedPackageSlice
 			finally
 			{
 				if (File.Exists(temporaryPath))
+				{
 					File.Delete(temporaryPath);
+				}
 			}
 		}
 
 		Validate(outputPath, fingerprint, packageId, version, artifactName);
+
 		return fingerprint;
 	}
 
@@ -63,12 +101,28 @@ internal static class VerifiedPackageSlice
 	/// Compares the current file with its archive-derived receipt.
 	/// Missing or unreadable files cannot authorize an implementation.
 	/// </summary>
+	/// <param name="path">
+	/// The extracted artifact path to validate.
+	/// </param>
+	/// <param name="fingerprint">
+	/// The expected lowercase SHA-256 fingerprint from the archive.
+	/// </param>
+	/// <param name="packageId">
+	/// The package identifier used in diagnostics.
+	/// </param>
+	/// <param name="version">
+	/// The package version used in diagnostics.
+	/// </param>
+	/// <param name="artifactName">
+	/// The artifact name used in diagnostics.
+	/// </param>
 	internal static void Validate(string path, string? fingerprint, string packageId, string version, string artifactName)
 	{
 		if (string.IsNullOrEmpty(fingerprint))
-			throw Mismatch("The selected archive supplied no implementation receipt.");
+			throw CreateMismatchException("The selected archive supplied no implementation receipt.");
 
 		string actual;
+
 		try
 		{
 			// An atomic rename on Windows can briefly retain a writer/delete
@@ -79,17 +133,28 @@ internal static class VerifiedPackageSlice
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
-			throw Mismatch(ex.Message);
+			throw CreateMismatchException(ex.Message);
 		}
 
 		if (!string.Equals(fingerprint, actual, StringComparison.Ordinal))
-			throw Mismatch($"Expected SHA-256 {fingerprint}; found {actual}.");
-
-		PackageException Mismatch(string detail)
 		{
-			return new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
-				$"{artifactName} for '{packageId}@{version}' does not match the verified archive. Clear the extracted build artifacts and rebuild.",
-				$"{path}: {detail}");
+			var mismatchMessage = $"Expected SHA-256 {fingerprint}; found {actual}.";
+
+			throw CreateMismatchException(mismatchMessage);
+		}
+
+		// <summary>
+		// Creates the package diagnostic for an extracted artifact that does not match its verified archive receipt.
+		// </summary>
+		PackageException CreateMismatchException(string detail)
+		{
+			var message = $"{artifactName} for '{packageId}@{version}' does not match the verified archive. Clear the extracted build artifacts and rebuild.";
+			var detailMessage = $"{path}: {detail}";
+
+			return new PackageException(
+				PackageDiagnosticIds.ExtractedArtifactMismatch,
+				message,
+				detailMessage);
 		}
 	}
 }

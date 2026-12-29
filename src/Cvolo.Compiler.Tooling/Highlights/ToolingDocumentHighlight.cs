@@ -6,16 +6,24 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum ReferenceAccessKind
 {
-	/// <summary>The occurrence only reads the value.</summary>
+	/// <summary>
+	/// The occurrence only reads the value.
+	/// </summary>
 	Read,
 
-	/// <summary>The occurrence only overwrites the value.</summary>
+	/// <summary>
+	/// The occurrence only overwrites the value.
+	/// </summary>
 	Write,
 
-	/// <summary>The occurrence both reads and overwrites the value, as in a compound assignment.</summary>
+	/// <summary>
+	/// The occurrence both reads and overwrites the value, as in a compound assignment.
+	/// </summary>
 	ReadWrite,
 
-	/// <summary>The occurrence is the declaration's own name.</summary>
+	/// <summary>
+	/// The occurrence is the declaration's own name.
+	/// </summary>
 	Declaration,
 }
 

@@ -12,6 +12,16 @@ namespace Cvolo.Syntax.Validation;
 public static class FinallyBodyValidator
 {
 	/// <summary>
+	/// Diagnostic message reported when control flow leaves a <c>finally</c> block.
+	/// </summary>
+	private const string ControlFlowLeakMessage = "Control flow cannot leave a `finally` block.";
+
+	/// <summary>
+	/// Diagnostic message reported when a <c>defer</c> appears inside a <c>finally</c> block.
+	/// </summary>
+	private const string NestedDeferMessage = "`defer` cannot be nested inside a `finally` block.";
+
+	/// <summary>
 	/// Reports control-flow leaks and nested defers in source order without
 	/// changing syntax or selecting any callable.
 	/// </summary>
@@ -19,18 +29,22 @@ public static class FinallyBodyValidator
 	{
 		switch (body)
 		{
-			case ReturnStatementSyntax ret:
-				diagnostics.Report(fileContext, ret.Span, "Control flow cannot leave a `finally` block.", DiagnosticIds.DeferControlFlowLeak);
+			case ReturnStatementSyntax returnStatement:
+				diagnostics.Report(fileContext, returnStatement.Span, ControlFlowLeakMessage, DiagnosticIds.DeferControlFlowLeak);
+
 				break;
-			case BreakStatementSyntax brk:
-				diagnostics.Report(fileContext, brk.Span, "Control flow cannot leave a `finally` block.", DiagnosticIds.DeferControlFlowLeak);
+			case BreakStatementSyntax breakStatement:
+				diagnostics.Report(fileContext, breakStatement.Span, ControlFlowLeakMessage, DiagnosticIds.DeferControlFlowLeak);
+
 				break;
-			case ContinueStatementSyntax cont:
-				diagnostics.Report(fileContext, cont.Span, "Control flow cannot leave a `finally` block.", DiagnosticIds.DeferControlFlowLeak);
+			case ContinueStatementSyntax continueStatement:
+				diagnostics.Report(fileContext, continueStatement.Span, ControlFlowLeakMessage, DiagnosticIds.DeferControlFlowLeak);
+
 				break;
 			case DeferStatementSyntax nestedDefer:
-				diagnostics.Report(fileContext, nestedDefer.Span, "`defer` cannot be nested inside a `finally` block.", DiagnosticIds.NestedDefer);
+				diagnostics.Report(fileContext, nestedDefer.Span, NestedDeferMessage, DiagnosticIds.NestedDefer);
 				Validate(nestedDefer.Body, diagnostics, fileContext);
+
 				break;
 			case BlockStatementSyntax block:
 				foreach (var child in block.Statements)
@@ -39,39 +53,44 @@ public static class FinallyBodyValidator
 				}
 
 				break;
-			case IfStatementSyntax ifStmt:
-				Validate(ifStmt.ThenStatement, diagnostics, fileContext);
+			case IfStatementSyntax ifStatement:
+				Validate(ifStatement.ThenStatement, diagnostics, fileContext);
 
-				if (ifStmt.ElseClause is { } elseClause)
+				if (ifStatement.ElseClause is { } elseClause)
 				{
 					Validate(elseClause.Body, diagnostics, fileContext);
 				}
 
 				break;
-			case WhileStatementSyntax whileStmt:
-				Validate(whileStmt.Body, diagnostics, fileContext);
+			case WhileStatementSyntax whileStatement:
+				Validate(whileStatement.Body, diagnostics, fileContext);
+
 				break;
-			case ForStatementSyntax forStmt:
-				Validate(forStmt.Body, diagnostics, fileContext);
+			case ForStatementSyntax forStatement:
+				Validate(forStatement.Body, diagnostics, fileContext);
+
 				break;
-			case ForEachStatementSyntax forEach:
-				Validate(forEach.Body, diagnostics, fileContext);
+			case ForEachStatementSyntax forEachStatement:
+				Validate(forEachStatement.Body, diagnostics, fileContext);
+
 				break;
-			case UnsafeBlockStatementSyntax unsafeBlock:
-				Validate(unsafeBlock.Body, diagnostics, fileContext);
+			case UnsafeBlockStatementSyntax unsafeBlockStatement:
+				Validate(unsafeBlockStatement.Body, diagnostics, fileContext);
+
 				break;
-			case SwitchStatementSyntax sw:
-				foreach (var c in sw.Cases)
+			case SwitchStatementSyntax switchStatement:
+				foreach (var switchCase in switchStatement.Cases)
 				{
-					foreach (var child in c.Body)
+					foreach (var child in switchCase.Body)
 					{
 						Validate(child, diagnostics, fileContext);
 					}
 				}
 
 				break;
-			case LabeledBlockStatementSyntax labeled:
-				Validate(labeled.Body, diagnostics, fileContext);
+			case LabeledBlockStatementSyntax labeledBlock:
+				Validate(labeledBlock.Body, diagnostics, fileContext);
+
 				break;
 		}
 	}

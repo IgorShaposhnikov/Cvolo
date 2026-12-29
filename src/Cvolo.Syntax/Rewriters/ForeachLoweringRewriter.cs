@@ -25,12 +25,39 @@ namespace Cvolo.Syntax.Rewriters;
 /// </remarks>
 public sealed class ForeachLoweringRewriter : AstRewriterBase
 {
+	/// <summary>
+	/// Callback that registers each synthesized index-loop binary node with the semantic layer.
+	/// </summary>
 	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary;
+
+	/// <summary>
+	/// Callback that transfers callable binding to a rebuilt function declaration.
+	/// </summary>
 	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding;
+
+	/// <summary>
+	/// Callback that transfers constructor binding to a rebuilt constructor declaration.
+	/// </summary>
 	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding;
+
+	/// <summary>
+	/// Callback that resolves the executable form of a try statement, when available.
+	/// </summary>
 	private readonly Func<TryStatementSyntax, BlockStatementSyntax?>? _getExecutableTry;
+
+	/// <summary>
+	/// Callback that resolves executable statements for a catch seam statement, when available.
+	/// </summary>
 	private readonly Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? _getExecutableCatchStatements;
+
+	/// <summary>
+	/// Callback that records a rebuilt declaration's execution origin.
+	/// </summary>
 	private readonly Action<SyntaxNode, SyntaxNode>? _recordExecutionDeclaration;
+
+	/// <summary>
+	/// Counter used to give lowered foreach temporaries unique names.
+	/// </summary>
 	private int _counter;
 
 	/// <summary>
@@ -38,7 +65,13 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
 	/// LLVM emission consumes the rewritten tree.
 	/// </summary>
-	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null, Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null, Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null, Action<SyntaxNode, SyntaxNode>? recordExecutionDeclaration = null)
+	public ForeachLoweringRewriter(
+		Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null,
+		Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null,
+		Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null,
+		Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null,
+		Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null,
+		Action<SyntaxNode, SyntaxNode>? recordExecutionDeclaration = null)
 	{
 		_registerSynthesizedBinary = registerSynthesizedBinary;
 		_transferCallableBinding = transferCallableBinding;
@@ -48,6 +81,10 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 		_recordExecutionDeclaration = recordExecutionDeclaration;
 	}
 
+	/// <summary>
+	/// Lowers eligible foreach loops and rewrites containers while preserving bound
+	/// expression identities and notifying semantic callbacks for rebuilt nodes.
+	/// </summary>
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
 		if (node is ForEachStatementSyntax forEach && forEach.EnumeratorTypeName is null)
@@ -57,184 +94,453 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 
 		switch (node)
 		{
-			case TryStatementSyntax attempt when _getExecutableTry is not null && _getExecutableTry(attempt) is { } executable:
-				return Rewrite(executable);
-
 			case TryStatementSyntax attempt:
-				{
-					var body = (BlockStatementSyntax)Rewrite(attempt.Body);
-					var catches = attempt.CatchClauses.Select(clause =>
-						new CatchClauseSyntax(clause.Span, clause.ErrorTypeName, clause.VariantName, clause.BindingName, clause.IsBare,
-							(BlockStatementSyntax)Rewrite(clause.Body))).ToList();
-					var finallyBody = attempt.FinallyBody is { } finallyBlock ? (BlockStatementSyntax)Rewrite(finallyBlock) : null;
-					var cleanups = attempt.ErrorExitCleanups.ToDictionary(pair => pair.Key,
-						pair => (BlockStatementSyntax)Rewrite(pair.Value));
-					return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, cleanups);
-				}
-
+				return RewriteTryStatement(attempt);
 			case CompilationUnitSyntax compilationUnit:
-				{
-					var members = compilationUnit.Members.Select(Rewrite).ToList();
-					var ns = compilationUnit.NamespaceDeclaration != null
-						? (NamespaceDeclarationSyntax)Rewrite(compilationUnit.NamespaceDeclaration)
-						: null;
-					return new CompilationUnitSyntax(compilationUnit.Span, compilationUnit.Context, compilationUnit.Usings, ns, members);
-				}
-
-			case NamespaceDeclarationSyntax ns:
-				{
-					var members = ns.Members.Select(Rewrite).ToList();
-					return new NamespaceDeclarationSyntax(ns.Span, ns.Name, ns.Usings, members);
-				}
-
-			case ExtensionDeclarationSyntax ext:
-				{
-					var methods = ext.Methods.Select(Rewrite).Cast<FunctionDeclarationSyntax>().ToList();
-					var destructors = ext.Destructors.Select(Rewrite).Cast<DestructorDeclarationSyntax>().ToList();
-					var constructors = ext.Constructors.Select(Rewrite).Cast<ConstructorDeclarationSyntax>().ToList();
-					var operators = ext.Operators.Select(Rewrite).Cast<OperatorDeclarationSyntax>().ToList();
-					return new ExtensionDeclarationSyntax(ext.Span, ext.ExtendedTypeName, methods, destructors, constructors, ext.GenericParameters, ext.ConformsTo, ext.Visibility, ext.GenericParameterDefaults, nameSpan: ext.NameSpan, conformsToSpan: ext.ConformsToSpan, operators: operators, genericParameterConstraints: ext.GenericParameterConstraints);
-				}
-
-			case OperatorDeclarationSyntax op:
-				{
-					var body = (BlockStatementSyntax)Rewrite(op.Body!);
-					var rewritten = new OperatorDeclarationSyntax(op.Span, op.ReturnType, op.Operator, op.OperatorToken, op.IsUnary, op.Parameters, body, op.Attributes, op.SyntacticVisibility, op.OperatorSpan, op.ReturnTypeSpan)
-					{
-						HasSyntaxError = op.HasSyntaxError
-					};
-					_recordExecutionDeclaration?.Invoke(op, rewritten);
-					return rewritten;
-				}
-
-			case FunctionDeclarationSyntax func:
-				{
-					var source = func;
-					if (func.Body is not null && ContainsDefer(func.Body))
-					{
-						var deferred = (FunctionDeclarationSyntax)new DeferRewriter(new DiagnosticBag(), new CompilationContext(string.Empty, string.Empty)).Rewrite(func);
-						func = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, deferred.Body ?? func.Body, func.Attributes, func.Modifier, func.Receiver, func.Visibility, func.NameSpan, func.ReturnTypeSpan, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
-						{
-							IsBuiltin = func.IsBuiltin,
-							BuiltinSpan = func.BuiltinSpan
-						};
-					}
-
-					var body = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-					var rewritten = new FunctionDeclarationSyntax(source.Span, source.ReturnType, source.Name, source.GenericParameters, source.Parameters, body!, source.Attributes, source.Modifier, source.Receiver, source.Visibility, source.NameSpan, source.ReturnTypeSpan, callingConvention: source.CallingConvention, bindingKind: source.BindingKind, genericParameterConstraints: source.GenericParameterConstraints, genericParameterDefaults: source.GenericParameterDefaults)
-					{
-						IsBuiltin = source.IsBuiltin,
-						BuiltinSpan = source.BuiltinSpan
-					};
-					_transferCallableBinding?.Invoke(source, rewritten);
-					_recordExecutionDeclaration?.Invoke(source, rewritten);
-					return rewritten;
-				}
-
-			case DestructorDeclarationSyntax dtor:
-				{
-					var body = (BlockStatementSyntax)Rewrite(dtor.Body);
-					var rewritten = new DestructorDeclarationSyntax(dtor.Span, dtor.StructName, body, dtor.Attributes, dtor.Visibility)
-					{
-						IsBuiltin = dtor.IsBuiltin,
-						IsDeclarationOnly = dtor.IsDeclarationOnly,
-						BuiltinSpan = dtor.BuiltinSpan
-					};
-					_recordExecutionDeclaration?.Invoke(dtor, rewritten);
-					return rewritten;
-				}
-
-			case ConstructorDeclarationSyntax ctor:
-				{
-					var body = (BlockStatementSyntax)Rewrite(ctor.Body);
-					var rewritten = new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, ctor.Parameters, body, ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.SyntacticVisibility, writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
-					{
-						IsBuiltin = ctor.IsBuiltin,
-						IsDeclarationOnly = ctor.IsDeclarationOnly,
-						BuiltinSpan = ctor.BuiltinSpan
-					};
-					_transferConstructorBinding?.Invoke(ctor, rewritten);
-					_recordExecutionDeclaration?.Invoke(ctor, rewritten);
-					return rewritten;
-				}
-
+				return RewriteCompilationUnit(compilationUnit);
+			case NamespaceDeclarationSyntax namespaceDeclaration:
+				return RewriteNamespaceDeclaration(namespaceDeclaration);
+			case ExtensionDeclarationSyntax extension:
+				return RewriteExtensionDeclaration(extension);
+			case OperatorDeclarationSyntax operatorDeclaration:
+				return RewriteOperatorDeclaration(operatorDeclaration);
+			case FunctionDeclarationSyntax function:
+				return RewriteFunctionDeclaration(function);
+			case DestructorDeclarationSyntax destructor:
+				return RewriteDestructorDeclaration(destructor);
+			case ConstructorDeclarationSyntax constructor:
+				return RewriteConstructorDeclaration(constructor);
 			case BlockStatementSyntax block:
-				{
-					var statements = block.Statements.SelectMany(statement => (_getExecutableCatchStatements?.Invoke(statement) ?? [statement]).Select(Rewrite)).ToList();
-					return new BlockStatementSyntax(block.Span, statements)
-					{
-						DeferredAction = block.DeferredAction,
-						IsDeferRegistration = block.IsDeferRegistration,
-						IsFinallyExitCopy = block.IsFinallyExitCopy,
-						CleanupExit = block.CleanupExit,
-						StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
-					};
-				}
-
-			case LabeledBlockStatementSyntax labeled:
-				{
-					var body = (BlockStatementSyntax)Rewrite(labeled.Body);
-					return new LabeledBlockStatementSyntax(labeled.Span, labeled.Label, body);
-				}
-
-			case ForEachStatementSyntax fe:
-				{
-					var body = (BlockStatementSyntax)Rewrite(fe.Body);
-					var rebuilt = new ForEachStatementSyntax(fe.Span, fe.BindingKind, fe.ExplicitItemType, fe.ItemName, fe.Collection, body, fe.Label)
-					{
-						ItemTypeName = fe.ItemTypeName,
-						ItemBindingTypeName = fe.ItemBindingTypeName,
-						IsReferenceBinding = fe.IsReferenceBinding,
-						CurrentReturnsReference = fe.CurrentReturnsReference,
-						GetEnumeratorFunctionName = fe.GetEnumeratorFunctionName,
-						MoveNextFunctionName = fe.MoveNextFunctionName,
-						CurrentFunctionName = fe.CurrentFunctionName,
-						EnumeratorTypeName = fe.EnumeratorTypeName,
-						ArraySize = fe.ArraySize,
-						ExecutionOrigin = fe.ExecutionOrigin ?? fe
-					};
-					return rebuilt;
-				}
-
-			case IfStatementSyntax ifStmt:
-				{
-					var elseClause = ifStmt.ElseClause != null
-						? new ElseClauseSyntax(ifStmt.ElseClause.Span, (BlockStatementSyntax)Rewrite(ifStmt.ElseClause.Body))
-						: null;
-					return new IfStatementSyntax(ifStmt.Span, ifStmt.Condition, Rewrite(ifStmt.ThenStatement), elseClause);
-				}
-
-			case WhileStatementSyntax whileStmt:
-				{
-					var body = Rewrite(whileStmt.Body);
-					return new WhileStatementSyntax(whileStmt.Span, whileStmt.Condition, body, whileStmt.Label);
-				}
-
-			case ForStatementSyntax forStmt:
-				{
-					var body = Rewrite(forStmt.Body);
-					return new ForStatementSyntax(forStmt.Span, forStmt.Initializer, forStmt.Condition, forStmt.Increment, body, forStmt.Label);
-				}
-
+				return RewriteBlock(block);
+			case LabeledBlockStatementSyntax labeledBlock:
+				return RewriteLabeledBlock(labeledBlock);
+			case ForEachStatementSyntax forEachStatement:
+				return RewriteForEachStatement(forEachStatement);
+			case IfStatementSyntax ifStatement:
+				return RewriteIfStatement(ifStatement);
+			case WhileStatementSyntax whileStatement:
+				return RewriteWhileStatement(whileStatement);
+			case ForStatementSyntax forStatement:
+				return RewriteForStatement(forStatement);
 			case UnsafeBlockStatementSyntax unsafeBlock:
-				{
-					var body = (BlockStatementSyntax)Rewrite(unsafeBlock.Body);
-					return new UnsafeBlockStatementSyntax(unsafeBlock.Span, body);
-				}
-
-			case SwitchStatementSyntax sw:
-				{
-					var cases = sw.Cases
-						.Select(c => new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault, c.Body.Select(Rewrite).ToList()))
-						.ToList();
-					return new SwitchStatementSyntax(sw.Span, sw.Expression, cases);
-				}
-
+				return RewriteUnsafeBlock(unsafeBlock);
+			case SwitchStatementSyntax switchStatement:
+				return RewriteSwitchStatement(switchStatement);
 			default:
 				return node;
 		}
 	}
 
+	/// <summary>
+	/// Rewrites a try statement, using the executable try form when the semantic callback provides one.
+	/// </summary>
+	private SyntaxNode RewriteTryStatement(TryStatementSyntax attempt)
+	{
+		if (_getExecutableTry is not null)
+		{
+			var executable = _getExecutableTry(attempt);
+			if (executable is not null)
+			{
+				return Rewrite(executable);
+			}
+		}
+
+		var body = (BlockStatementSyntax)Rewrite(attempt.Body);
+		var catches = attempt.CatchClauses
+			.Select(RewriteCatchClause)
+			.ToList();
+		var finallyBody = attempt.FinallyBody is { } finallyBlock
+			? (BlockStatementSyntax)Rewrite(finallyBlock)
+			: null;
+		var cleanups = attempt.ErrorExitCleanups
+			.ToDictionary(
+				entry => entry.Key,
+				entry => (BlockStatementSyntax)Rewrite(entry.Value));
+
+		return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, cleanups);
+	}
+
+	/// <summary>
+	/// Rewrites a catch clause while preserving its header metadata.
+	/// </summary>
+	private CatchClauseSyntax RewriteCatchClause(CatchClauseSyntax clause)
+	{
+		return new CatchClauseSyntax(
+			clause.Span,
+			clause.ErrorTypeName,
+			clause.VariantName,
+			clause.BindingName,
+			clause.IsBare,
+			(BlockStatementSyntax)Rewrite(clause.Body));
+	}
+
+	/// <summary>
+	/// Rewrites a compilation unit and its optional namespace declaration.
+	/// </summary>
+	private SyntaxNode RewriteCompilationUnit(CompilationUnitSyntax compilationUnit)
+	{
+		var members = compilationUnit.Members
+			.Select(Rewrite)
+			.ToList();
+		var namespaceDeclaration = compilationUnit.NamespaceDeclaration is not null
+			? (NamespaceDeclarationSyntax)Rewrite(compilationUnit.NamespaceDeclaration)
+			: null;
+
+		return new CompilationUnitSyntax(
+			compilationUnit.Span,
+			compilationUnit.Context,
+			compilationUnit.Usings,
+			namespaceDeclaration,
+			members);
+	}
+
+	/// <summary>
+	/// Rewrites the members of a namespace declaration.
+	/// </summary>
+	private SyntaxNode RewriteNamespaceDeclaration(NamespaceDeclarationSyntax namespaceDeclaration)
+	{
+		var members = namespaceDeclaration.Members
+			.Select(Rewrite)
+			.ToList();
+
+		return new NamespaceDeclarationSyntax(namespaceDeclaration.Span, namespaceDeclaration.Name, namespaceDeclaration.Usings, members);
+	}
+
+	/// <summary>
+	/// Rewrites every member of an extension declaration.
+	/// </summary>
+	private SyntaxNode RewriteExtensionDeclaration(ExtensionDeclarationSyntax extension)
+	{
+		var methods = extension.Methods
+			.Select(Rewrite)
+			.Cast<FunctionDeclarationSyntax>()
+			.ToList();
+		var destructors = extension.Destructors
+			.Select(Rewrite)
+			.Cast<DestructorDeclarationSyntax>()
+			.ToList();
+		var constructors = extension.Constructors
+			.Select(Rewrite)
+			.Cast<ConstructorDeclarationSyntax>()
+			.ToList();
+		var operators = extension.Operators
+			.Select(Rewrite)
+			.Cast<OperatorDeclarationSyntax>()
+			.ToList();
+
+		return new ExtensionDeclarationSyntax(
+			extension.Span,
+			extension.ExtendedTypeName,
+			methods,
+			destructors,
+			constructors,
+			extension.GenericParameters,
+			extension.ConformsTo,
+			extension.Visibility,
+			extension.GenericParameterDefaults,
+			nameSpan: extension.NameSpan,
+			conformsToSpan: extension.ConformsToSpan,
+			operators: operators,
+			genericParameterConstraints: extension.GenericParameterConstraints);
+	}
+
+	/// <summary>
+	/// Rewrites an operator declaration and records its rebuilt execution origin.
+	/// </summary>
+	private SyntaxNode RewriteOperatorDeclaration(OperatorDeclarationSyntax operatorDeclaration)
+	{
+		var body = (BlockStatementSyntax)Rewrite(operatorDeclaration.Body!);
+		var rewritten = new OperatorDeclarationSyntax(
+			operatorDeclaration.Span,
+			operatorDeclaration.ReturnType,
+			operatorDeclaration.Operator,
+			operatorDeclaration.OperatorToken,
+			operatorDeclaration.IsUnary,
+			operatorDeclaration.Parameters,
+			body,
+			operatorDeclaration.Attributes,
+			operatorDeclaration.SyntacticVisibility,
+			operatorDeclaration.OperatorSpan,
+			operatorDeclaration.ReturnTypeSpan)
+		{
+			HasSyntaxError = operatorDeclaration.HasSyntaxError
+		};
+		_recordExecutionDeclaration?.Invoke(operatorDeclaration, rewritten);
+
+		return rewritten;
+	}
+
+	/// <summary>
+	/// Rewrites a function declaration, applying the defer pass first when its body
+	/// contains defers, and transfers callable and execution metadata to the rebuilt node.
+	/// </summary>
+	private SyntaxNode RewriteFunctionDeclaration(FunctionDeclarationSyntax function)
+	{
+		var source = function;
+
+		if (function.Body is not null && ContainsDefer(function.Body))
+		{
+			var deferred = (FunctionDeclarationSyntax)new DeferRewriter(new DiagnosticBag(), new CompilationContext(string.Empty, string.Empty)).Rewrite(function);
+			function = new FunctionDeclarationSyntax(
+				function.Span,
+				function.ReturnType,
+				function.Name,
+				function.GenericParameters,
+				function.Parameters,
+				deferred.Body ?? function.Body,
+				function.Attributes,
+				function.Modifier,
+				function.Receiver,
+				function.Visibility,
+				function.NameSpan,
+				function.ReturnTypeSpan,
+				callingConvention: function.CallingConvention,
+				bindingKind: function.BindingKind,
+				genericParameterConstraints: function.GenericParameterConstraints,
+				genericParameterDefaults: function.GenericParameterDefaults)
+			{
+				IsBuiltin = function.IsBuiltin,
+				BuiltinSpan = function.BuiltinSpan
+			};
+		}
+
+		var body = function.Body is not null ? (BlockStatementSyntax)Rewrite(function.Body) : null;
+		var rewritten = new FunctionDeclarationSyntax(
+			source.Span,
+			source.ReturnType,
+			source.Name,
+			source.GenericParameters,
+			source.Parameters,
+			body!,
+			source.Attributes,
+			source.Modifier,
+			source.Receiver,
+			source.Visibility,
+			source.NameSpan,
+			source.ReturnTypeSpan,
+			callingConvention: source.CallingConvention,
+			bindingKind: source.BindingKind,
+			genericParameterConstraints: source.GenericParameterConstraints,
+			genericParameterDefaults: source.GenericParameterDefaults)
+		{
+			IsBuiltin = source.IsBuiltin,
+			BuiltinSpan = source.BuiltinSpan
+		};
+		_transferCallableBinding?.Invoke(source, rewritten);
+		_recordExecutionDeclaration?.Invoke(source, rewritten);
+
+		return rewritten;
+	}
+
+	/// <summary>
+	/// Rewrites a destructor declaration and records its rebuilt execution origin.
+	/// </summary>
+	private SyntaxNode RewriteDestructorDeclaration(DestructorDeclarationSyntax destructor)
+	{
+		var body = (BlockStatementSyntax)Rewrite(destructor.Body);
+		var rewritten = new DestructorDeclarationSyntax(
+			destructor.Span,
+			destructor.StructName,
+			body,
+			destructor.Attributes,
+			destructor.Visibility)
+		{
+			IsBuiltin = destructor.IsBuiltin,
+			IsDeclarationOnly = destructor.IsDeclarationOnly,
+			BuiltinSpan = destructor.BuiltinSpan
+		};
+		_recordExecutionDeclaration?.Invoke(destructor, rewritten);
+
+		return rewritten;
+	}
+
+	/// <summary>
+	/// Rewrites a constructor declaration and transfers constructor and execution metadata.
+	/// </summary>
+	private SyntaxNode RewriteConstructorDeclaration(ConstructorDeclarationSyntax constructor)
+	{
+		var body = (BlockStatementSyntax)Rewrite(constructor.Body);
+		var rewritten = new ConstructorDeclarationSyntax(
+			constructor.Span,
+			constructor.StructName,
+			constructor.Parameters,
+			body,
+			constructor.ConstructorArguments,
+			constructor.ConstructorInitializerSpan,
+			constructor.Attributes,
+			constructor.SyntacticVisibility,
+			writtenConstructorArgumentCount: constructor.WrittenConstructorArgumentCount)
+		{
+			IsBuiltin = constructor.IsBuiltin,
+			IsDeclarationOnly = constructor.IsDeclarationOnly,
+			BuiltinSpan = constructor.BuiltinSpan
+		};
+		_transferConstructorBinding?.Invoke(constructor, rewritten);
+		_recordExecutionDeclaration?.Invoke(constructor, rewritten);
+
+		return rewritten;
+	}
+
+	/// <summary>
+	/// Rewrites block statements, expanding executable catch statements when the callback provides them.
+	/// </summary>
+	private SyntaxNode RewriteBlock(BlockStatementSyntax block)
+	{
+		var statements = block.Statements
+			.SelectMany(RewriteBlockStatement)
+			.ToList();
+
+		return new BlockStatementSyntax(block.Span, statements)
+		{
+			DeferredAction = block.DeferredAction,
+			IsDeferRegistration = block.IsDeferRegistration,
+			IsFinallyExitCopy = block.IsFinallyExitCopy,
+			CleanupExit = block.CleanupExit,
+			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+		};
+	}
+
+	/// <summary>
+	/// Yields the rewritten statements that replace one block statement, using the
+	/// executable catch statement list when the semantic callback supplies one.
+	/// </summary>
+	private IEnumerable<SyntaxNode> RewriteBlockStatement(SyntaxNode statement)
+	{
+		if (_getExecutableCatchStatements is not null)
+		{
+			var executableStatements = _getExecutableCatchStatements(statement);
+			if (executableStatements is not null)
+			{
+				foreach (var executableStatement in executableStatements)
+				{
+					yield return Rewrite(executableStatement);
+				}
+
+				yield break;
+			}
+		}
+
+		yield return Rewrite(statement);
+	}
+
+	/// <summary>
+	/// Rewrites a labeled block's body.
+	/// </summary>
+	private SyntaxNode RewriteLabeledBlock(LabeledBlockStatementSyntax labeledBlock)
+	{
+		var body = (BlockStatementSyntax)Rewrite(labeledBlock.Body);
+
+		return new LabeledBlockStatementSyntax(labeledBlock.Span, labeledBlock.Label, body);
+	}
+
+	/// <summary>
+	/// Rebuilds an enumerator-based foreach statement while preserving its bound enumerator metadata.
+	/// </summary>
+	private SyntaxNode RewriteForEachStatement(ForEachStatementSyntax forEach)
+	{
+		var body = (BlockStatementSyntax)Rewrite(forEach.Body);
+
+		return new ForEachStatementSyntax(
+			forEach.Span,
+			forEach.BindingKind,
+			forEach.ExplicitItemType,
+			forEach.ItemName,
+			forEach.Collection,
+			body,
+			forEach.Label)
+		{
+			ItemTypeName = forEach.ItemTypeName,
+			ItemBindingTypeName = forEach.ItemBindingTypeName,
+			IsReferenceBinding = forEach.IsReferenceBinding,
+			CurrentReturnsReference = forEach.CurrentReturnsReference,
+			GetEnumeratorFunctionName = forEach.GetEnumeratorFunctionName,
+			MoveNextFunctionName = forEach.MoveNextFunctionName,
+			CurrentFunctionName = forEach.CurrentFunctionName,
+			EnumeratorTypeName = forEach.EnumeratorTypeName,
+			ArraySize = forEach.ArraySize,
+			ExecutionOrigin = forEach.ExecutionOrigin ?? forEach
+		};
+	}
+
+	/// <summary>
+	/// Rewrites an if statement's branches, keeping the condition expression unchanged.
+	/// </summary>
+	private SyntaxNode RewriteIfStatement(IfStatementSyntax ifStatement)
+	{
+		var elseClause = ifStatement.ElseClause is not null
+			? new ElseClauseSyntax(ifStatement.ElseClause.Span, (BlockStatementSyntax)Rewrite(ifStatement.ElseClause.Body))
+			: null;
+
+		return new IfStatementSyntax(
+			ifStatement.Span,
+			ifStatement.Condition,
+			Rewrite(ifStatement.ThenStatement),
+			elseClause);
+	}
+
+	/// <summary>
+	/// Rewrites a while statement's body and condition.
+	/// </summary>
+	private SyntaxNode RewriteWhileStatement(WhileStatementSyntax whileStatement)
+	{
+		var body = Rewrite(whileStatement.Body);
+
+		return new WhileStatementSyntax(whileStatement.Span, whileStatement.Condition, body, whileStatement.Label);
+	}
+
+	/// <summary>
+	/// Rewrites a for statement's body and header expressions.
+	/// </summary>
+	private SyntaxNode RewriteForStatement(ForStatementSyntax forStatement)
+	{
+		var body = Rewrite(forStatement.Body);
+
+		return new ForStatementSyntax(
+			forStatement.Span,
+			forStatement.Initializer,
+			forStatement.Condition,
+			forStatement.Increment,
+			body,
+			forStatement.Label);
+	}
+
+	/// <summary>
+	/// Rewrites an unsafe block's body.
+	/// </summary>
+	private SyntaxNode RewriteUnsafeBlock(UnsafeBlockStatementSyntax unsafeBlock)
+	{
+		var body = (BlockStatementSyntax)Rewrite(unsafeBlock.Body);
+
+		return new UnsafeBlockStatementSyntax(unsafeBlock.Span, body);
+	}
+
+	/// <summary>
+	/// Rewrites every switch case of a switch statement.
+	/// </summary>
+	private SyntaxNode RewriteSwitchStatement(SwitchStatementSyntax switchStatement)
+	{
+		var cases = switchStatement.Cases
+			.Select(RewriteSwitchCase)
+			.ToList();
+
+		return new SwitchStatementSyntax(switchStatement.Span, switchStatement.Expression, cases);
+	}
+
+	/// <summary>
+	/// Rewrites one switch case body as a statement list.
+	/// </summary>
+	private SwitchCaseSyntax RewriteSwitchCase(SwitchCaseSyntax switchCase)
+	{
+		var body = switchCase.Body
+			.Select(Rewrite)
+			.ToList();
+
+		return new SwitchCaseSyntax(switchCase.Span, switchCase.VariantName, switchCase.VariableName, switchCase.IsDefault, body);
+	}
+
+	/// <summary>
+	/// Checks whether a syntax subtree contains a defer statement.
+	/// </summary>
 	private static bool ContainsDefer(SyntaxNode node)
 	{
 		if (node is DeferStatementSyntax)
@@ -253,6 +559,10 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 		return false;
 	}
 
+	/// <summary>
+	/// Expands an array/slice foreach into a cached-length index loop, preserving
+	/// the loop binding mode and synthesized-binary registration.
+	/// </summary>
 	private SyntaxNode LowerForeach(ForEachStatementSyntax forEach)
 	{
 		var span = forEach.Span;
@@ -299,10 +609,14 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 		return new BlockStatementSyntax(span, new List<SyntaxNode> { lengthDecl, forLoop });
 	}
 
+	/// <summary>
+	/// Creates a synthesized binary expression and notifies the semantic registration callback.
+	/// </summary>
 	private BinaryExpressionSyntax SynthesizeBinary(TextSpan span, ExpressionSyntax left, string @operator, ExpressionSyntax right)
 	{
 		var binary = new BinaryExpressionSyntax(span, left, @operator, right);
 		_registerSynthesizedBinary?.Invoke(binary);
+
 		return binary;
 	}
 }

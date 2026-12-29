@@ -17,8 +17,25 @@ namespace Cvolo.Packaging;
 /// </summary>
 public sealed class PackPipeline
 {
+	/// <summary>
+	/// Identifies the slice manifest format stamped into Sector 1.
+	/// </summary>
 	private const string FormatId = "cvlib.slice-manifest.v1";
 
+	/// <summary>
+	/// Compiles each target once, assembles the archive sectors, and writes the signed or unsigned container.
+	/// </summary>
+	/// <param name="pathOrDirectory">The project directory or .cvlproj file path to pack.</param>
+	/// <param name="options">The packaging options controlling targets, output path, source stripping, and signing.</param>
+	/// <returns>
+	/// The outcome describing the written container and its reported metadata.
+	/// </returns>
+	/// <exception cref="InvalidOperationException">
+	/// Thrown when no target is available or a signing key does not contain exactly 32 bytes.
+	/// </exception>
+	/// <exception cref="PackageException">
+	/// Thrown when target compiles disagree about the public package API.
+	/// </exception>
 	public static PackResult Execute(string pathOrDirectory, PackOptions options)
 	{
 		var manifest = ProjectManifest.Load(pathOrDirectory);
@@ -30,9 +47,12 @@ public sealed class PackPipeline
 			: options.Targets is { Count: > 0 }
 				? options.Targets
 				: [TargetTriple.HostTriple()];
-
 		if (requested.Count == 0)
-			throw new InvalidOperationException("The project declares no <TargetFrameworks>; add TargetFrameworks to .cvlproj or pass --target.");
+		{
+			var message = "The project declares no <TargetFrameworks>; add TargetFrameworks to .cvlproj or pass --target.";
+
+			throw new InvalidOperationException(message);
+		}
 
 		var targets = requested
 			.Select(TargetTriple.Resolve)
@@ -46,11 +66,14 @@ public sealed class PackPipeline
 
 		var outputDirectory = Path.GetDirectoryName(outputPath);
 		if (!string.IsNullOrEmpty(outputDirectory))
+		{
 			Directory.CreateDirectory(outputDirectory);
+		}
 
 		// 3. In-process front-end compile. A slice is only publishable when its IR, layouts and
 		//    objects all describe that slice's ABI, so each target gets its own full compile.
 		var compiles = new List<PackCompileResult>(targets.Count);
+
 		foreach (var target in targets)
 		{
 			compiles.Add(PackCompilation.Compile(manifest, options.Verbose, options.Configuration, target));
@@ -65,6 +88,7 @@ public sealed class PackPipeline
 			{
 				Console.WriteLine($"{AnsiConsoleStyle.Success("Compiled")} {AnsiConsoleStyle.Value(primary.SourceFiles.Count.ToString())} project file(s) per target to LLVM IR.");
 				Console.WriteLine(AnsiConsoleStyle.Header("Packing targets:"));
+
 				foreach (var target in targets)
 				{
 					Console.WriteLine($"  -> {AnsiConsoleStyle.Value(target)}");
@@ -75,22 +99,24 @@ public sealed class PackPipeline
 			// are expected and persisted separately below.
 			var apiShape = JsonSerializer.Serialize(
 				PackageApiMetadata.FromCompilationUnits(primary.ProjectUnits, callableDefaults: primary.CallableDefaults).Units);
+
 			foreach (var compile in compiles.Skip(1))
 			{
 				var otherShape = JsonSerializer.Serialize(
 					PackageApiMetadata.FromCompilationUnits(compile.ProjectUnits, callableDefaults: compile.CallableDefaults).Units);
 				if (!string.Equals(apiShape, otherShape, StringComparison.Ordinal))
 				{
-					throw new PackageException(
-						PackageDiagnosticIds.LayoutMetadataInvalid,
-						"Target compiles disagree about the public package API.",
-						"Cannot publish slices whose declaration surfaces differ; build from one deterministic source tree.");
+					var message = "Target compiles disagree about the public package API.";
+					var detail = "Cannot publish slices whose declaration surfaces differ; build from one deterministic source tree.";
+
+					throw new PackageException(PackageDiagnosticIds.LayoutMetadataInvalid, message, detail);
 				}
 			}
 
 			// 4. Produce per-target object code and target-specific bitcode from that target's IR.
 			var objects = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 			var bitcodes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
 			foreach (var target in targets)
 			{
 				var compile = compileByTarget[target];
@@ -106,9 +132,9 @@ public sealed class PackPipeline
 
 			foreach (var target in targets)
 			{
-				var obj = objects[target];
+				var objectBytes = objects[target];
 				var sector2Offset = (ulong)sector2Stream.Length;
-				sector2Stream.Write(obj);
+				sector2Stream.Write(objectBytes);
 
 				var bitcode = bitcodes[target];
 				var sector3Offset = (ulong)sector3Stream.Length;
@@ -116,7 +142,7 @@ public sealed class PackPipeline
 
 				slices.Add(new CvlSliceEntry(
 					target,
-					new CvlSectorRange(sector2Offset, (ulong)obj.Length),
+					new CvlSectorRange(sector2Offset, (ulong)objectBytes.Length),
 					new CvlSectorRange(sector3Offset, (ulong)bitcode.Length)));
 			}
 
@@ -127,11 +153,11 @@ public sealed class PackPipeline
 				manifest.PackageId,
 				manifest.Version,
 				manifest.Dependencies,
-				Slices = slices.Select(s => new
+				Slices = slices.Select(slice => new
 				{
-					s.Triple,
-					Sector2 = new { s.Sector2.Offset, s.Sector2.Length },
-					Sector3 = new { s.Sector3.Offset, s.Sector3.Length }
+					slice.Triple,
+					Sector2 = new { slice.Sector2.Offset, slice.Sector2.Length },
+					Sector3 = new { slice.Sector3.Offset, slice.Sector3.Length }
 				})
 			});
 
@@ -162,10 +188,12 @@ public sealed class PackPipeline
 					StringAbi = compile.StringAbi,
 					VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
 					VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
-					VerifiedEffectSummaries = compile.VerifiedEffectSummaries!.Select(summary => summary with
-					{
-						BitcodeFingerprint = Convert.ToHexStringLower(SHA256.HashData(bitcodes[compile.LayoutTarget!]))
-					}).ToArray(),
+					VerifiedEffectSummaries = compile.VerifiedEffectSummaries!
+						.Select(summary => summary with
+						{
+							BitcodeFingerprint = Convert.ToHexStringLower(SHA256.HashData(bitcodes[compile.LayoutTarget!]))
+						})
+						.ToArray(),
 				})
 				.ToArray();
 
@@ -192,10 +220,14 @@ public sealed class PackPipeline
 			writer.SetSector(1, sector1);
 			writer.SetSector(2, sector2Stream.ToArray());
 			writer.SetSector(3, sector3Stream.ToArray());
+
 			if (sourceBuffer is not null)
+			{
 				writer.SetSourceBuffer(sourceBuffer);
+			}
 
 			var signed = !options.NoSign;
+
 			if (options.NoSign)
 			{
 				writer.WriteUnsigned(outputPath);
@@ -204,7 +236,11 @@ public sealed class PackPipeline
 			{
 				var seed = File.ReadAllBytes(options.SigningKeyPath);
 				if (seed.Length != 32)
-					throw new InvalidOperationException($"Signing key '{options.SigningKeyPath}' must contain exactly 32 raw Ed25519 seed bytes.");
+				{
+					var message = $"Signing key '{options.SigningKeyPath}' must contain exactly 32 raw Ed25519 seed bytes.";
+
+					throw new InvalidOperationException(message);
+				}
 
 				using var key = Key.Import(SignatureAlgorithm.Ed25519, seed, KeyBlobFormat.RawPrivateKey);
 				writer.Write(outputPath, key);
@@ -223,7 +259,9 @@ public sealed class PackPipeline
 			using var archive = CvlArchiveReader.Read(outputPath, verifySignature: signed);
 
 			if (options.Verbose)
+			{
 				Console.WriteLine($"Wrote {outputPath}");
+			}
 
 			return new PackResult
 			{

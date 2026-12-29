@@ -11,6 +11,12 @@ namespace Cvolo.Strategies;
 /// <summary>
 /// One logical native requirement and its originating module.
 /// </summary>
+/// <param name="Library">
+/// The native library required by the originating module or package.
+/// </param>
+/// <param name="Origin">
+/// The package id or application origin that declared the requirement.
+/// </param>
 internal sealed record NativeRequirement(NativeLibraryInfo Library, string Origin);
 
 /// <summary>
@@ -28,6 +34,9 @@ internal sealed class PreparedLinkInputs
 	private readonly ImmutableArray<NativeLibraryInfo> _applicationLibraries;
 	private readonly ImmutableArray<string> _bitcodePaths;
 
+	/// <summary>
+	/// Captures the selected artifacts, bindings, and validation callbacks for later strict rechecks.
+	/// </summary>
 	private PreparedLinkInputs(TargetContext target, ImmutableArray<NativeLibraryInfo> applicationLibraries,
 		ImmutableArray<ResolvedPackageArtifacts> artifacts, ImmutableArray<NativeLinkInput> nativeBindings,
 		ImmutableArray<string> bitcodePaths, Action validateRevision, Action<IEnumerable<PackageImplementationInput>> validateImplementations)
@@ -35,14 +44,23 @@ internal sealed class PreparedLinkInputs
 		Target = target;
 		_applicationLibraries = applicationLibraries;
 		_artifacts = artifacts;
-		_artifactLibraries = artifacts.Select(artifact => artifact.NativeLibraries.ToImmutableArray()).ToImmutableArray();
+		_artifactLibraries = artifacts
+			.Select(artifact => artifact.NativeLibraries.ToImmutableArray())
+			.ToImmutableArray();
 		NativeBindings = nativeBindings;
 		_bitcodePaths = bitcodePaths;
 		_validateRevision = validateRevision;
 		_validateImplementations = validateImplementations;
 	}
 
+	/// <summary>
+	/// The verified target context used to resolve link inputs.
+	/// </summary>
 	internal TargetContext Target { get; }
+
+	/// <summary>
+	/// The native link bindings selected for the final link.
+	/// </summary>
 	internal ImmutableArray<NativeLinkInput> NativeBindings { get; }
 
 	/// <summary>
@@ -53,18 +71,25 @@ internal sealed class PreparedLinkInputs
 		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
 	{
 		module.ValidateForLink();
+
 		return CollectRequirements(module.NativeLibraries, artifacts);
 	}
 
+	/// <summary>
+	/// Collects deduplicated native requirements from selected packages and the application inventory.
+	/// </summary>
 	private static IReadOnlyList<NativeRequirement> CollectRequirements(ImmutableArray<NativeLibraryInfo> applicationLibraries,
 		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
 	{
 		var packageIds = artifacts.Select(artifact => artifact.PackageId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-		return artifacts.SelectMany(artifact => artifact.NativeLibraries.Select(library => new NativeRequirement(library, artifact.PackageId)))
+
+		return artifacts
+			.SelectMany(artifact => artifact.NativeLibraries.Select(library => new NativeRequirement(library, artifact.PackageId)))
 			.Concat(applicationLibraries.Select(library => new NativeRequirement(library, NativeLinkInput.ApplicationOrigin)))
 			.Where(requirement => !packageIds.Contains(requirement.Library.LibraryName))
 			.GroupBy(requirement => requirement.Library.LibraryName, StringComparer.Ordinal)
-			.Select(group => group.First()).ToArray();
+			.Select(group => group.First())
+			.ToArray();
 	}
 
 	/// <summary>
@@ -74,10 +99,18 @@ internal sealed class PreparedLinkInputs
 	internal static PreparedLinkInputs Create(VerifiedModule module,
 		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings)
 	{
-		return CreateCore(module.Target, module.NativeLibraries, artifacts, nativeBindings,
-			module.ValidateForLink, module.ValidatePackageImplementations);
+		return CreateCore(
+			module.Target,
+			module.NativeLibraries,
+			artifacts,
+			nativeBindings,
+			module.ValidateForLink,
+			module.ValidatePackageImplementations);
 	}
 
+	/// <summary>
+	/// Validates the revision, frozen artifacts, and native bindings before creating the input plan.
+	/// </summary>
 	private static PreparedLinkInputs CreateCore(TargetContext target, ImmutableArray<NativeLibraryInfo> applicationLibraries,
 		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings,
 		Action validateRevision, Action<IEnumerable<PackageImplementationInput>> validateImplementations)
@@ -87,8 +120,19 @@ internal sealed class PreparedLinkInputs
 		var bindings = nativeBindings.ToImmutableArray();
 		ValidateArtifacts(validateImplementations, selected);
 		ValidateNativeBindings(applicationLibraries, selected, bindings);
-		var paths = selected.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToImmutableArray();
-		return new PreparedLinkInputs(target, applicationLibraries, selected, bindings, paths, validateRevision, validateImplementations);
+		var paths = selected
+			.Select(artifact => artifact.GetVerifiedBitcodePath())
+			.OfType<string>()
+			.ToImmutableArray();
+
+		return new PreparedLinkInputs(
+			target,
+			applicationLibraries,
+			selected,
+			bindings,
+			paths,
+			validateRevision,
+			validateImplementations);
 	}
 
 	/// <summary>
@@ -98,6 +142,7 @@ internal sealed class PreparedLinkInputs
 	private static void ValidateArtifacts(Action<IEnumerable<PackageImplementationInput>> validateImplementations, ImmutableArray<ResolvedPackageArtifacts> artifacts)
 	{
 		var implementations = new List<PackageImplementationInput>();
+
 		foreach (var artifact in artifacts)
 		{
 			if (artifact.GetImplementationInput() is not { } input)
@@ -110,20 +155,32 @@ internal sealed class PreparedLinkInputs
 		validateImplementations(implementations);
 	}
 
+	/// <summary>
+	/// Checks that every native binding matches one required library and selects exactly one input form.
+	/// </summary>
 	private static void ValidateNativeBindings(ImmutableArray<NativeLibraryInfo> applicationLibraries, ImmutableArray<ResolvedPackageArtifacts> selected,
 		ImmutableArray<NativeLinkInput> bindings)
 	{
-		var expected = CollectRequirements(applicationLibraries, selected).ToDictionary(requirement => requirement.Library.LibraryName, StringComparer.Ordinal);
+		var expected = CollectRequirements(applicationLibraries, selected)
+			.ToDictionary(requirement => requirement.Library.LibraryName, StringComparer.Ordinal);
+		var bindingMismatchMessage = "Native link binding differs from the selected library requirements.";
+
 		foreach (var binding in bindings)
 		{
-			if (!expected.Remove(binding.LibraryName, out var requirement) || binding.Origin != requirement.Origin
-				|| string.IsNullOrWhiteSpace(binding.FullPath) == string.IsNullOrWhiteSpace(binding.SystemName))
-				throw new InvalidOperationException("Native link binding differs from the selected library requirements.");
+			if (!expected.Remove(binding.LibraryName, out var requirement))
+				throw new InvalidOperationException(bindingMismatchMessage);
+
+			if (binding.Origin != requirement.Origin)
+				throw new InvalidOperationException(bindingMismatchMessage);
+
+			var hasFullPath = !string.IsNullOrWhiteSpace(binding.FullPath);
+			var hasSystemName = !string.IsNullOrWhiteSpace(binding.SystemName);
+			if (hasFullPath == hasSystemName)
+				throw new InvalidOperationException(bindingMismatchMessage);
 		}
 
 		if (expected.Count != 0)
 			throw new InvalidOperationException("Final link configuration has missing native library bindings.");
-
 	}
 
 	/// <summary>
@@ -134,14 +191,22 @@ internal sealed class PreparedLinkInputs
 	{
 		_validateRevision();
 		ValidateArtifacts(_validateImplementations, _artifacts);
+
 		for (var index = 0; index < _artifacts.Length; index++)
 		{
-			if (!Enumerable.SequenceEqual<NativeLibraryInfo>(_artifactLibraries[index], _artifacts[index].NativeLibraries))
+			if (!Enumerable.SequenceEqual<NativeLibraryInfo>(
+				_artifactLibraries[index],
+				_artifacts[index].NativeLibraries))
+			{
 				throw new InvalidOperationException("Final link package native requirements differ from the captured selection.");
+			}
 		}
 
 		ValidateNativeBindings(_applicationLibraries, _artifacts, NativeBindings);
-		var actual = _artifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
+		var actual = _artifacts
+			.Select(artifact => artifact.GetVerifiedBitcodePath())
+			.OfType<string>()
+			.ToArray();
 		if (!Enumerable.SequenceEqual<string>(_bitcodePaths, actual, StringComparer.Ordinal))
 			throw new InvalidOperationException("Final link paths differ from the captured artifact selection.");
 
@@ -166,6 +231,9 @@ internal sealed class VerifiedLinkPlan
 	private readonly ImmutableArray<EffectDependencyRecord> _effectDependencies;
 	private readonly ImmutableArray<EffectRuntimeProviderExpectation> _runtimeProviders;
 
+	/// <summary>
+	/// Captures the verified module, prepared inputs, and frozen runtime contract snapshot.
+	/// </summary>
 	private VerifiedLinkPlan(VerifiedModule module, PreparedLinkInputs inputs, ImmutableArray<PackageArtifactAuthorization> authorizations,
 		ImmutableDictionary<string, string> sdkRequirements, FinalRuntimeInputs runtimeInputs, RuntimePlanResolution runtimePlan,
 		ImmutableArray<EffectDependencyRecord> effectDependencies, ImmutableArray<EffectRuntimeProviderExpectation> runtimeProviders)
@@ -180,10 +248,41 @@ internal sealed class VerifiedLinkPlan
 		_runtimeProviders = runtimeProviders;
 	}
 
-	internal TargetContext Target => _inputs.Target;
-	internal ImmutableArray<NativeLinkInput> NativeBindings => _inputs.NativeBindings;
-	internal FinalRuntimeInputs RuntimeInputs => _runtimeInputs;
-	internal RuntimePlanResolution RuntimePlan => _runtimePlan;
+	/// <summary>
+	/// The verified target context associated with the prepared inputs.
+	/// </summary>
+	internal TargetContext Target
+	{
+		get => _inputs.Target;
+	}
+
+	/// <summary>
+	/// The native link bindings selected for the final link.
+	/// </summary>
+	internal ImmutableArray<NativeLinkInput> NativeBindings
+	{
+		get => _inputs.NativeBindings;
+	}
+
+	/// <summary>
+	/// The final runtime inputs captured by this link plan.
+	/// </summary>
+	internal FinalRuntimeInputs RuntimeInputs
+	{
+		get => _runtimeInputs;
+	}
+
+	/// <summary>
+	/// The resolved runtime plan associated with the captured runtime inputs.
+	/// </summary>
+	internal RuntimePlanResolution RuntimePlan
+	{
+		get => _runtimePlan;
+	}
+
+	/// <summary>
+	/// The combined revision identity of the runtime inputs and runtime plan.
+	/// </summary>
 	internal string RuntimeInputRevision => $"{_runtimeInputs.Revision}|{_runtimePlan.Revision}";
 
 	/// <summary>
@@ -194,10 +293,19 @@ internal sealed class VerifiedLinkPlan
 		IEnumerable<NativeLinkInput> nativeBindings)
 	{
 		ArgumentNullException.ThrowIfNull(module);
+
+		var incompleteTargetFactsMessage = "Verified module has incomplete target facts for final runtime validation.";
+
 		if (!RuntimeTargetFacts.TryCreate(module.Target, module.Target.PointerBytes is 4 or 8, out var targetFacts))
-			throw new InvalidOperationException("Verified module has incomplete target facts for final runtime validation.");
-		var hosted = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
-			AllocatorSelection.Absent, PanicSelection.Absent, targetFacts);
+			throw new InvalidOperationException(incompleteTargetFactsMessage);
+
+		var hosted = new FinalRuntimeInputs(
+			RuntimeArtifactKind.Executable,
+			RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent,
+			PanicSelection.Absent,
+			targetFacts);
+
 		return Create(module, artifacts, nativeBindings, hosted);
 	}
 
@@ -215,12 +323,15 @@ internal sealed class VerifiedLinkPlan
 		module.ValidateForLink();
 		var selected = artifacts.ToImmutableArray();
 		var inputs = PreparedLinkInputs.Create(module, selected, nativeBindings);
-		var authorizations = selected.Where(artifact => artifact.GetImplementationInput() is not null)
-			.Select(artifact => artifact.Authorization ?? throw new InvalidOperationException("Final link artifact has no archive authorization."))
+		var missingAuthorizationMessage = "Final link artifact has no archive authorization.";
+		var authorizations = selected
+			.Where(artifact => artifact.GetImplementationInput() is not null)
+			.Select(artifact => artifact.Authorization ?? throw new InvalidOperationException(missingAuthorizationMessage))
 			.ToImmutableArray();
 		module.ValidatePackageAuthorizations(authorizations);
 		var requirements = CaptureSdkRequirements(authorizations);
-		var effectDependencies = selected.Select(artifact => artifact.GetImplementationInput())
+		var effectDependencies = selected
+			.Select(artifact => artifact.GetImplementationInput())
 			.OfType<PackageImplementationInput>()
 			.Select(ToDependencyRecord)
 			.ToImmutableArray();
@@ -243,9 +354,17 @@ internal sealed class VerifiedLinkPlan
 
 		var reconciliation = module.ValidateLinkGuarantees(effectDependencies, runtimeProviders);
 		reconciliation.RequireValid();
-		var result = new VerifiedLinkPlan(module, inputs, authorizations, requirements, runtimeInputs, runtimePlan,
-			effectDependencies, runtimeProviders);
+		var result = new VerifiedLinkPlan(
+			module,
+			inputs,
+			authorizations,
+			requirements,
+			runtimeInputs,
+			runtimePlan,
+			effectDependencies,
+			runtimeProviders);
 		result.ValidateSdkClosure();
+
 		return result;
 	}
 
@@ -256,22 +375,34 @@ internal sealed class VerifiedLinkPlan
 	internal void ValidateRuntimeInputs(FinalRuntimeInputs runtimeInputs)
 	{
 		ArgumentNullException.ThrowIfNull(runtimeInputs);
+		var revisionChangedMessage = "Final runtime provider binding differs from the captured link plan: runtime inputs revision changed.";
+
 		if (!string.Equals(_runtimeInputs.Revision, runtimeInputs.Revision, StringComparison.Ordinal))
-			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan: runtime inputs revision changed.");
+			throw new InvalidOperationException(revisionChangedMessage);
 
 		var runtimeRequirements = CaptureRuntimeRequirements(_module, _authorizations);
 		var candidate = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);
 		candidate.RequireValid();
-		if (!string.Equals(_runtimePlan.Revision, candidate.Revision, StringComparison.Ordinal)
-			|| !BindingsEquivalent(_runtimePlan.Bindings, candidate.Bindings)
-			|| !AdaptersEquivalent(_runtimePlan.Adapters, candidate.Adapters))
-			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan.");
+		var bindingChangedMessage = "Final runtime provider binding differs from the captured link plan.";
+
+		if (!string.Equals(_runtimePlan.Revision, candidate.Revision, StringComparison.Ordinal))
+			throw new InvalidOperationException(bindingChangedMessage);
+
+		if (!BindingsEquivalent(_runtimePlan.Bindings, candidate.Bindings))
+			throw new InvalidOperationException(bindingChangedMessage);
+
+		if (!AdaptersEquivalent(_runtimePlan.Adapters, candidate.Adapters))
+			throw new InvalidOperationException(bindingChangedMessage);
 	}
 
+	/// <summary>
+	/// Collects the module and package runtime requirements captured by this plan.
+	/// </summary>
 	private static ImmutableArray<RuntimeRequirement> CaptureRuntimeRequirements(VerifiedModule module, ImmutableArray<PackageArtifactAuthorization> authorizations)
 	{
 		var builder = ImmutableArray.CreateBuilder<RuntimeRequirement>();
 		builder.AddRange(module.RuntimeRequirements);
+
 		foreach (var authorization in authorizations)
 		{
 			if (authorization.RuntimeRequirements is { } requirements)
@@ -283,54 +414,98 @@ internal sealed class VerifiedLinkPlan
 		return builder.ToImmutable();
 	}
 
+	/// <summary>
+	/// Maps package implementation inputs to their link-time effect dependency records.
+	/// </summary>
 	private static ImmutableArray<EffectDependencyRecord> MapDependencies(IEnumerable<PackageImplementationInput> implementations)
 	{
-		return implementations.Select(ToDependencyRecord).ToImmutableArray();
+		return implementations
+			.Select(ToDependencyRecord)
+			.ToImmutableArray();
 	}
 
+	/// <summary>
+	/// Builds the effect dependency identity record for one package implementation.
+	/// </summary>
 	private static EffectDependencyRecord ToDependencyRecord(PackageImplementationInput implementation)
 	{
-		return new EffectDependencyRecord(implementation.PackageId, implementation.Version,
-			implementation.ArchiveFingerprint, implementation.BitcodeFingerprint, implementation.TargetTriple,
-			implementation.PointerBytes, implementation.Version + ":" + implementation.BitcodeFingerprint,
+		return new EffectDependencyRecord(
+			implementation.PackageId,
+			implementation.Version,
+			implementation.ArchiveFingerprint,
+			implementation.BitcodeFingerprint,
+			implementation.TargetTriple,
+			implementation.PointerBytes,
+			implementation.Version + ":" + implementation.BitcodeFingerprint,
 			EffectTrustEvidence.CurrentSchemaRevision);
 	}
 
+	/// <summary>
+	/// Captures the resolved provider expectations for every runtime binding in the plan.
+	/// </summary>
 	private static ImmutableArray<EffectRuntimeProviderExpectation> CaptureRuntimeProviderExpectations(RuntimePlanResolution plan,
 		FinalRuntimeInputs runtimeInputs)
 	{
 		var revision = $"{runtimeInputs.Revision}|{plan.Revision}";
-		return plan.Bindings.Select(binding =>
+
+		return plan.Bindings
+			.Select(CreateExpectation)
+			.ToImmutableArray();
+
+		// <summary>
+		// Builds the resolved provider expectation for one runtime binding.
+		// </summary>
+		EffectRuntimeProviderExpectation CreateExpectation(RuntimeProviderBinding binding)
 		{
-			var adapter = plan.Adapters.FirstOrDefault(candidate => candidate.Family == binding.Family)?.AdapterIdentity;
+			var adapterPlan = plan.Adapters.FirstOrDefault(candidate => candidate.Family == binding.Family);
+			var adapter = adapterPlan?.AdapterIdentity;
 			var providerPlan = $"{binding.Family}:{binding.Provider.ProviderIdentity}:{binding.Provider.SymbolIdentity}:{binding.Provider.AbiKey}:{binding.Provider.ContractRevision}:{adapter}";
-			return new EffectRuntimeProviderExpectation(binding.Family.ToString(),
-				binding.Provider.ProviderIdentity, binding.Provider.SymbolIdentity, binding.Provider.AbiKey,
+
+			return new EffectRuntimeProviderExpectation(
+				binding.Family.ToString(),
+				binding.Provider.ProviderIdentity,
+				binding.Provider.SymbolIdentity,
+				binding.Provider.AbiKey,
 				binding.Provider.ContractRevision)
 			{
 				AdapterIdentity = adapter,
 				ProviderPlanIdentity = providerPlan,
 				RuntimeInputRevision = revision
 			};
-		}).ToImmutableArray();
+		}
 	}
 
+	/// <summary>
+	/// Checks that two runtime provider binding lists have identical families, traps, and providers.
+	/// </summary>
 	private static bool BindingsEquivalent(ImmutableArray<RuntimeProviderBinding> left, ImmutableArray<RuntimeProviderBinding> right)
 	{
 		if (left.Length != right.Length)
 			return false;
+
 		for (var index = 0; index < left.Length; index++)
 		{
-			var a = left[index];
-			var b = right[index];
-			if (a.Family != b.Family || a.IsDefault != b.IsDefault || a.IsTargetTrap != b.IsTargetTrap
-				|| a.Provider != b.Provider)
+			var leftBinding = left[index];
+			var rightBinding = right[index];
+			if (leftBinding.Family != rightBinding.Family)
+				return false;
+
+			if (leftBinding.IsDefault != rightBinding.IsDefault)
+				return false;
+
+			if (leftBinding.IsTargetTrap != rightBinding.IsTargetTrap)
+				return false;
+
+			if (leftBinding.Provider != rightBinding.Provider)
 				return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Checks that two runtime adapter plans are sequence-equal.
+	/// </summary>
 	private static bool AdaptersEquivalent(ImmutableArray<RuntimeAdapterPlan> left, ImmutableArray<RuntimeAdapterPlan> right)
 	{
 		return left.SequenceEqual(right);
@@ -343,8 +518,10 @@ internal sealed class VerifiedLinkPlan
 	/// </summary>
 	private void ValidateSdkClosure()
 	{
+		var unresolvedSdkMessage = "Final executable has unresolved deferred SDK requirements.";
+
 		if (_module.DeferredSdkContracts.Count != 0)
-			throw new InvalidOperationException("Final executable has unresolved deferred SDK requirements.");
+			throw new InvalidOperationException(unresolvedSdkMessage);
 
 		_module.ValidateSdkContracts(_sdkRequirements);
 	}
@@ -356,6 +533,7 @@ internal sealed class VerifiedLinkPlan
 	private static ImmutableDictionary<string, string> CaptureSdkRequirements(ImmutableArray<PackageArtifactAuthorization> authorizations)
 	{
 		var retained = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+
 		foreach (var authorization in authorizations)
 		{
 			if (authorization.DeferredSdkContracts is not { } requirements)
@@ -365,19 +543,24 @@ internal sealed class VerifiedLinkPlan
 			{
 				if (retained.TryGetValue(key, out var previous))
 				{
+					var conflictingSdkMessage = $"Selected packages have conflicting SDK requirements for '{key}'.";
+
 					if (!string.Equals(previous, contract, StringComparison.Ordinal))
-						throw new InvalidOperationException($"Selected packages have conflicting SDK requirements for '{key}'.");
+						throw new InvalidOperationException(conflictingSdkMessage);
+
+					continue;
 				}
-				else
-				{
-					retained.Add(key, contract);
-				}
+
+				retained.Add(key, contract);
 			}
 		}
 
 		return retained.ToImmutable();
 	}
 
+	/// <summary>
+	/// Revalidates the module contracts and returns the verified bitcode paths for the final link.
+	/// </summary>
 	internal string[] GetVerifiedBitcodePaths()
 	{
 		_module.ValidateForLink();
@@ -386,6 +569,7 @@ internal sealed class VerifiedLinkPlan
 		ValidateRuntimeInputs(_runtimeInputs);
 		var paths = _inputs.GetVerifiedBitcodePaths();
 		ValidateSdkClosure();
+
 		return paths;
 	}
 }

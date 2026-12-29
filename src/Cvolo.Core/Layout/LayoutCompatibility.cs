@@ -23,6 +23,13 @@ public static class LayoutCompatibility
 	/// </summary>
 	public const int MaximumRevision = 1;
 
+	/// <summary>
+	/// Checks whether this compiler supports a physical layout compatibility revision.
+	/// </summary>
+	/// <param name="revision">Layout compatibility revision to check.</param>
+	/// <returns>
+	/// Whether the revision falls within the supported range.
+	/// </returns>
 	public static bool IsSupported(int revision)
 	{
 		return revision >= MinimumRevision && revision <= MaximumRevision;

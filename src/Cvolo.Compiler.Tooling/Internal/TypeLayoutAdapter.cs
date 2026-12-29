@@ -9,6 +9,16 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class TypeLayoutAdapter
 {
+	/// <summary>
+	/// Converts a compiler layout inspection into its tooling projection while preserving the
+	/// computed layout facts verbatim.
+	/// </summary>
+	/// <param name="inspection">
+	/// The compiler inspection to project, or <see langword="null"/> when layout facts are unavailable.
+	/// </param>
+	/// <returns>
+	/// The tooling layout inspection, or <see langword="null"/> when the input is <see langword="null"/>.
+	/// </returns>
 	public static TypeLayoutInspection ToTooling(AnalysisLayout.TypeLayoutInspection? inspection)
 	{
 		if (inspection is null)
@@ -17,12 +27,16 @@ internal static class TypeLayoutAdapter
 		var members = new List<TypeLayoutMemberInspection>(inspection.Members.Count);
 
 		foreach (var member in inspection.Members)
+		{
 			members.Add(new TypeLayoutMemberInspection(member.Name, member.TypeDisplay, member.Offset, member.Size, member.Alignment));
+		}
 
 		var padding = new List<TypeLayoutPaddingInspection>(inspection.Padding.Count);
 
 		foreach (var region in inspection.Padding)
+		{
 			padding.Add(new TypeLayoutPaddingInspection(region.Offset, region.Size, ToTooling(region.Kind)));
+		}
 
 		return new TypeLayoutInspection(
 			inspection.TypeDisplay,
@@ -39,9 +53,21 @@ internal static class TypeLayoutAdapter
 			padding);
 	}
 
-	private static ToolingPaddingKind ToTooling(AnalysisLayout.TypeLayoutPaddingKind kind) => kind switch
+	/// <summary>
+	/// Maps a compiler padding classification onto the corresponding tooling kind.
+	/// </summary>
+	/// <param name="kind">
+	/// The compiler padding classification to map.
+	/// </param>
+	/// <returns>
+	/// The tooling padding kind for <paramref name="kind"/>.
+	/// </returns>
+	private static ToolingPaddingKind ToTooling(AnalysisLayout.TypeLayoutPaddingKind kind)
 	{
-		AnalysisLayout.TypeLayoutPaddingKind.Tail => ToolingPaddingKind.Tail,
-		_ => ToolingPaddingKind.Internal,
-	};
+		return kind switch
+		{
+			AnalysisLayout.TypeLayoutPaddingKind.Tail => ToolingPaddingKind.Tail,
+			_ => ToolingPaddingKind.Internal,
+		};
+	}
 }

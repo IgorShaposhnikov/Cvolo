@@ -79,6 +79,18 @@ internal static class CompilerProjectAdapter
 
 		return (documents, universe.ExternalUnits, packageSources, universe.Project.BaseSourceFiles);
 	}
+
+	/// <summary>
+	/// Checks whether the project input is a manifest file or a directory containing exactly one
+	/// project manifest.
+	/// </summary>
+	/// <param name="projectPath">
+	/// The project file or directory path to classify.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the input is backed by a single project manifest; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool IsManifestBackedInput(string projectPath)
 	{
 		if (File.Exists(projectPath))
@@ -89,5 +101,4 @@ internal static class CompilerProjectAdapter
 
 		return Directory.GetFiles(projectPath, "*.cvlproj", SearchOption.TopDirectoryOnly).Length == 1;
 	}
-
 }

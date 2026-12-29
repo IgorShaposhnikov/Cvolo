@@ -20,51 +20,74 @@ public static class PackageTemplateSource
 	/// contract have been validated. The exact archive fingerprint is retained
 	/// in each template origin so consumers cannot confuse producer closures.
 	/// </summary>
+	/// <param name="archive">
+	/// The verified package archive to read templates from.
+	/// </param>
+	/// <param name="packageId">
+	/// The expected package identifier.
+	/// </param>
+	/// <param name="version">
+	/// The expected package version.
+	/// </param>
+	/// <returns>
+	/// The source-backed template compilation units.
+	/// </returns>
 	public static IReadOnlyList<CompilationUnitSyntax> Read(CvlArchive archive, string packageId, string version)
 	{
 		ArgumentNullException.ThrowIfNull(archive);
 		var metadata = PackageMetadata.Read(archive);
-		if (!string.Equals(metadata.PackageId, packageId, StringComparison.OrdinalIgnoreCase)
-			|| !string.Equals(metadata.Version, version, StringComparison.Ordinal))
+		if (HasMismatchedIdentity(metadata, packageId, version))
 		{
-			throw new PackageException(
-				PackageDiagnosticIds.PackageIdMismatch,
-				$"Package archive identity '{metadata.PackageId}@{metadata.Version}' does not match requested template closure '{packageId}@{version}'.");
+			var message = $"Package archive identity '{metadata.PackageId}@{metadata.Version}' does not match requested template closure '{packageId}@{version}'.";
+
+			throw new PackageException(PackageDiagnosticIds.PackageIdMismatch, message);
 		}
 
-		PackageBackendCompatibility.Validate(archive, packageId, version,
-			$"Rebuild package '{packageId}@{version}' with the current compiler.");
+		var rebuildMessage = $"Rebuild package '{packageId}@{version}' with the current compiler.";
+		PackageBackendCompatibility.Validate(archive, packageId, version, rebuildMessage);
 		_ = PackageApiMetadata.Read(archive);
 		var parsedUnits = ParseAll(archive, packageId, version);
 		if (parsedUnits.Count == 0)
 			return [];
 
-		var contractNames = CollectPublicContractNames(parsedUnits.Select(item => item.Unit));
+		var contractNames = CollectPublicContractNames(parsedUnits.Select(parsedUnit => parsedUnit.Unit));
 		var hasSourceBackedDeclarations = parsedUnits
-			.SelectMany(item => GetMembers(item.Unit))
+			.SelectMany(parsedUnit => GetMembers(parsedUnit.Unit))
 			.Any(member => IsSourceBackedPublicDeclaration(member, contractNames));
 		var templates = new List<CompilationUnitSyntax>();
+
 		foreach (var (unit, context) in parsedUnits)
 		{
-			var ns = unit.NamespaceDeclaration;
+			var namespaceDeclaration = unit.NamespaceDeclaration;
 			var members = GetMembers(unit);
-			var sourceBackedMembers = members.Where(member => IsSourceBackedPublicDeclaration(member, contractNames)).ToArray();
+			var sourceBackedMembers = members
+				.Where(member => IsSourceBackedPublicDeclaration(member, contractNames))
+				.ToArray();
+
 			if (hasSourceBackedDeclarations)
 			{
 				var helpers = members.Where(IsProducerPrivateHelper);
-				sourceBackedMembers = sourceBackedMembers.Concat(helpers).Distinct().ToArray();
+				sourceBackedMembers = sourceBackedMembers
+					.Concat(helpers)
+					.Distinct()
+					.ToArray();
 			}
+
 			if (sourceBackedMembers.Length == 0)
 				continue;
 
 			NamespaceDeclarationSyntax? templateNamespace = null;
 			IReadOnlyList<SyntaxNode> topLevelMembers = sourceBackedMembers;
-			if (ns is not null)
+
+			if (namespaceDeclaration is not null)
 			{
-				templateNamespace = new NamespaceDeclarationSyntax(ns.Span, ns.Name, ns.Usings, sourceBackedMembers);
+				templateNamespace = new NamespaceDeclarationSyntax(
+					namespaceDeclaration.Span,
+					namespaceDeclaration.Name,
+					namespaceDeclaration.Usings,
+					sourceBackedMembers);
 				topLevelMembers = [];
 			}
-
 
 			templates.Add(new CompilationUnitSyntax(unit.Span, context, unit.Usings, templateNamespace, topLevelMembers));
 		}
@@ -72,9 +95,61 @@ public static class PackageTemplateSource
 		return templates;
 	}
 
-	private static IReadOnlyList<SyntaxNode> GetMembers(CompilationUnitSyntax unit) =>
-		unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
+	/// <summary>
+	/// Checks whether the archive metadata identifies the requested package closure.
+	/// </summary>
+	/// <param name="metadata">
+	/// The metadata read from the archive.
+	/// </param>
+	/// <param name="packageId">
+	/// The expected package identifier.
+	/// </param>
+	/// <param name="version">
+	/// The expected package version.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when either identity field mismatches; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasMismatchedIdentity(PackageMetadata metadata, string packageId, string version)
+	{
+		if (!string.Equals(metadata.PackageId, packageId, StringComparison.OrdinalIgnoreCase))
+			return true;
 
+		return !string.Equals(metadata.Version, version, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Returns the top-level members declared either directly on the unit or inside its namespace declaration.
+	/// </summary>
+	/// <param name="unit">
+	/// The compilation unit to inspect.
+	/// </param>
+	/// <returns>
+	/// The top-level member list for the unit.
+	/// </returns>
+	private static IReadOnlyList<SyntaxNode> GetMembers(CompilationUnitSyntax unit)
+	{
+		if (unit.NamespaceDeclaration is null)
+			return unit.Members;
+
+		return unit.NamespaceDeclaration.Members;
+	}
+
+	/// <summary>
+	/// Parses all source files from the archive source bundle into compilation units with origins.
+	/// </summary>
+	/// <param name="archive">
+	/// The verified package archive containing the source bundle.
+	/// </param>
+	/// <param name="packageId">
+	/// The package identifier used in synthetic source file paths.
+	/// </param>
+	/// <param name="version">
+	/// The package version used in synthetic source file paths.
+	/// </param>
+	/// <returns>
+	/// The parsed source units and their compilation contexts.
+	/// </returns>
 	private static List<(CompilationUnitSyntax Unit, CompilationContext Context)> ParseAll(CvlArchive archive, string packageId, string version)
 	{
 		ArgumentNullException.ThrowIfNull(archive);
@@ -84,6 +159,7 @@ public static class PackageTemplateSource
 
 		var artifactFingerprint = Convert.ToHexStringLower(archive.MerkleRootHash);
 		var parsedUnits = new List<(CompilationUnitSyntax Unit, CompilationContext Context)>();
+
 		foreach (var sourceFile in PackageSourceBundle.Parse(sourceBuffer))
 		{
 			var filePath = $"<package-source:{packageId}@{version}@{artifactFingerprint}:{sourceFile.RelativePath}>";
@@ -92,11 +168,12 @@ public static class PackageTemplateSource
 			var unit = parser.Parse(context);
 			if (unit is null || parser.Diagnostics.HasErrors)
 			{
-				var detail = string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics.Select(d => d.Message));
-				throw new PackageException(
-					PackageDiagnosticIds.InvalidSourceBundle,
-					$"Package '{packageId}@{version}' contains invalid Sector 5 source.",
-					detail);
+				var detail = string.Join(
+					Environment.NewLine,
+					parser.Diagnostics.Diagnostics.Select(diagnostic => diagnostic.Message));
+				var message = $"Package '{packageId}@{version}' contains invalid Sector 5 source.";
+
+				throw new PackageException(PackageDiagnosticIds.InvalidSourceBundle, message, detail);
 			}
 
 			parsedUnits.Add((unit, context));
@@ -105,13 +182,24 @@ public static class PackageTemplateSource
 		return parsedUnits;
 	}
 
+	/// <summary>
+	/// Collects public interface and protocol contract names, including namespace-qualified aliases and aliases to contracts.
+	/// </summary>
+	/// <param name="units">
+	/// The parsed source units to scan.
+	/// </param>
+	/// <returns>
+	/// The set of contract names recognized by consumers.
+	/// </returns>
 	internal static HashSet<string> CollectPublicContractNames(IEnumerable<CompilationUnitSyntax> units)
 	{
 		var names = new HashSet<string>(StringComparer.Ordinal);
+
 		foreach (var unit in units)
 		{
-			var ns = unit.NamespaceDeclaration;
-			var members = ns is null ? unit.Members : ns.Members;
+			var namespaceDeclaration = unit.NamespaceDeclaration;
+			var members = namespaceDeclaration is null ? unit.Members : namespaceDeclaration.Members;
+
 			foreach (var member in members)
 			{
 				string? name = member switch
@@ -120,13 +208,15 @@ public static class PackageTemplateSource
 					ProtocolDeclarationSyntax type when type.Visibility == Visibility.Public => type.Name,
 					_ => null
 				};
-
 				if (name is null)
 					continue;
 
 				names.Add(name);
-				if (!string.IsNullOrWhiteSpace(ns?.Name))
-					names.Add($"{ns!.Name}.{name}");
+
+				if (!string.IsNullOrWhiteSpace(namespaceDeclaration?.Name))
+				{
+					names.Add($"{namespaceDeclaration!.Name}.{name}");
+				}
 			}
 		}
 
@@ -134,30 +224,84 @@ public static class PackageTemplateSource
 		// alias is erased during binding, so consumers see the closed contract identity.
 		foreach (var unit in units)
 		{
-			var ns = unit.NamespaceDeclaration;
-			var members = ns is null ? unit.Members : ns.Members;
+			var namespaceDeclaration = unit.NamespaceDeclaration;
+			var members = namespaceDeclaration is null ? unit.Members : namespaceDeclaration.Members;
+
 			foreach (var member in members)
 			{
-				if (member is TypeAliasDeclarationSyntax alias && alias.GenericParameters.Count == 0 && ReferencesContract(alias.Type, names))
-					names.Add(alias.Name);
+				if (member is not TypeAliasDeclarationSyntax alias)
+					continue;
+
+				if (alias.GenericParameters.Count != 0)
+					continue;
+
+				if (!ReferencesContract(alias.Type, names))
+					continue;
+
+				names.Add(alias.Name);
 			}
 		}
 
 		return names;
 	}
 
-	internal static bool IsSourceBackedPublicDeclaration(SyntaxNode node, IReadOnlySet<string> contractNames) => node switch
+	/// <summary>
+	/// Checks whether a declaration must remain in source because it is a public template entry point or a contract reference.
+	/// </summary>
+	/// <param name="node">
+	/// The declaration to classify.
+	/// </param>
+	/// <param name="contractNames">
+	/// The public contract names referenced by template declarations.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the declaration is source-backed; otherwise <see langword="false"/>.
+	/// </returns>
+	internal static bool IsSourceBackedPublicDeclaration(SyntaxNode node, IReadOnlySet<string> contractNames)
 	{
-		FunctionDeclarationSyntax function => function.Visibility == Visibility.Public
-			&& (function.GenericParameters.Count > 0 || function.Parameters.Any(parameter => ReferencesContract(parameter.Type, contractNames))),
-		StructDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
-		UnionDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
-		DelegateDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
-		InterfaceDeclarationSyntax type => type.Visibility == Visibility.Public,
-		ProtocolDeclarationSyntax type => type.Visibility == Visibility.Public,
-		ExtensionDeclarationSyntax extension => extension.Visibility == Visibility.Public,
-		_ => false
-	};
+		switch (node)
+		{
+			case FunctionDeclarationSyntax function:
+				return IsPublicSourceBackedFunction(function, contractNames);
+			case StructDeclarationSyntax structType:
+				return structType.Visibility == Visibility.Public && structType.GenericParameters.Count > 0;
+			case UnionDeclarationSyntax unionType:
+				return unionType.Visibility == Visibility.Public && unionType.GenericParameters.Count > 0;
+			case DelegateDeclarationSyntax delegateType:
+				return delegateType.Visibility == Visibility.Public && delegateType.GenericParameters.Count > 0;
+			case InterfaceDeclarationSyntax interfaceType:
+				return interfaceType.Visibility == Visibility.Public;
+			case ProtocolDeclarationSyntax protocolType:
+				return protocolType.Visibility == Visibility.Public;
+			case ExtensionDeclarationSyntax extension:
+				return extension.Visibility == Visibility.Public;
+			default:
+				return false;
+		}
+	}
+
+	/// <summary>
+	/// Checks whether a public function is a generic template or mentions a public contract in its parameters.
+	/// </summary>
+	/// <param name="function">
+	/// The function declaration to classify.
+	/// </param>
+	/// <param name="contractNames">
+	/// The public contract names referenced by template declarations.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the function is a source-backed template entry point; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsPublicSourceBackedFunction(FunctionDeclarationSyntax function, IReadOnlySet<string> contractNames)
+	{
+		if (function.Visibility != Visibility.Public)
+			return false;
+
+		if (function.GenericParameters.Count > 0)
+			return true;
+
+		return function.Parameters.Any(parameter => ReferencesContract(parameter.Type, contractNames));
+	}
 
 	/// <summary>
 	/// Definition-scope dependencies needed by source-backed templates. API rehydration skips
@@ -166,21 +310,53 @@ public static class PackageTemplateSource
 	/// structs/unions remain in API metadata to avoid duplicate definitions. Contracts and
 	/// aliases have no independent ABI declaration and must retain their defining source.
 	/// </summary>
-	internal static bool IsProducerPrivateHelper(SyntaxNode node) => node switch
+	/// <param name="node">
+	/// The declaration to classify.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the declaration must be retained as a producer-private helper; otherwise <see langword="false"/>.
+	/// </returns>
+	internal static bool IsProducerPrivateHelper(SyntaxNode node)
 	{
-		FunctionDeclarationSyntax function => function.Visibility != Visibility.Public,
-		StructDeclarationSyntax type => type.Visibility != Visibility.Public && type.GenericParameters.Count > 0,
-		UnionDeclarationSyntax type => type.Visibility != Visibility.Public && type.GenericParameters.Count > 0,
-		InterfaceDeclarationSyntax type => type.Visibility != Visibility.Public,
-		ProtocolDeclarationSyntax type => type.Visibility != Visibility.Public,
-		ExtensionDeclarationSyntax extension => extension.Visibility != Visibility.Public,
-		EnumDeclarationSyntax enumeration => enumeration.Visibility != Visibility.Public,
-		DelegateDeclarationSyntax @delegate => @delegate.Visibility != Visibility.Public,
-		DelegateBlockDeclarationSyntax block => block.Delegates.Any(@delegate => @delegate.Visibility != Visibility.Public),
-		TypeAliasDeclarationSyntax => true,
-		_ => false
-	};
+		switch (node)
+		{
+			case FunctionDeclarationSyntax function:
+				return function.Visibility != Visibility.Public;
+			case StructDeclarationSyntax structType:
+				return structType.Visibility != Visibility.Public && structType.GenericParameters.Count > 0;
+			case UnionDeclarationSyntax unionType:
+				return unionType.Visibility != Visibility.Public && unionType.GenericParameters.Count > 0;
+			case InterfaceDeclarationSyntax interfaceType:
+				return interfaceType.Visibility != Visibility.Public;
+			case ProtocolDeclarationSyntax protocolType:
+				return protocolType.Visibility != Visibility.Public;
+			case ExtensionDeclarationSyntax extension:
+				return extension.Visibility != Visibility.Public;
+			case EnumDeclarationSyntax enumeration:
+				return enumeration.Visibility != Visibility.Public;
+			case DelegateDeclarationSyntax delegateType:
+				return delegateType.Visibility != Visibility.Public;
+			case DelegateBlockDeclarationSyntax block:
+				return block.Delegates.Any(nestedDelegate => nestedDelegate.Visibility != Visibility.Public);
+			case TypeAliasDeclarationSyntax:
+				return true;
+			default:
+				return false;
+		}
+	}
 
+	/// <summary>
+	/// Checks whether a type spelling references any named public contract, including nested generic arguments and qualified names.
+	/// </summary>
+	/// <param name="typeText">
+	/// The type spelling to scan.
+	/// </param>
+	/// <param name="contractNames">
+	/// The public contract names accepted as references.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the type spelling references a contract; otherwise <see langword="false"/>.
+	/// </returns>
 	internal static bool ReferencesContract(string typeText, IReadOnlySet<string> contractNames)
 	{
 		if (string.IsNullOrWhiteSpace(typeText) || contractNames.Count == 0)
@@ -190,38 +366,56 @@ public static class PackageTemplateSource
 		// arguments and pointer/slice/array wrappers, instead of truncating at the first generic
 		// argument or stripping only one outer qualifier.
 		var index = 0;
+
 		while (index < typeText.Length)
 		{
 			if (!IsTypeIdentifierStart(typeText[index]))
 			{
 				index++;
+
 				continue;
 			}
 
 			var start = index;
 			index++;
+
 			while (index < typeText.Length && IsTypeIdentifierPart(typeText[index]))
+			{
 				index++;
+			}
 
 			var qualified = new System.Text.StringBuilder(typeText[start..index]);
+
 			while (index < typeText.Length)
 			{
 				var probe = index;
+
 				while (probe < typeText.Length && char.IsWhiteSpace(typeText[probe]))
+				{
 					probe++;
+				}
+
 				if (probe >= typeText.Length || typeText[probe] != '.')
 					break;
 
 				probe++;
+
 				while (probe < typeText.Length && char.IsWhiteSpace(typeText[probe]))
+				{
 					probe++;
+				}
+
 				if (probe >= typeText.Length || !IsTypeIdentifierStart(typeText[probe]))
 					break;
 
 				var segmentStart = probe;
 				probe++;
+
 				while (probe < typeText.Length && IsTypeIdentifierPart(typeText[probe]))
+				{
 					probe++;
+				}
+
 				qualified.Append('.').Append(typeText.AsSpan(segmentStart, probe - segmentStart));
 				index = probe;
 			}
@@ -236,9 +430,31 @@ public static class PackageTemplateSource
 		return false;
 	}
 
+	/// <summary>
+	/// Checks whether a character can start a type identifier segment.
+	/// </summary>
+	/// <param name="value">
+	/// The character to test.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the character is a letter or underscore; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool IsTypeIdentifierStart(char value)
-		=> char.IsLetter(value) || value == '_';
+	{
+		return char.IsLetter(value) || value == '_';
+	}
 
+	/// <summary>
+	/// Checks whether a character can continue a type identifier segment.
+	/// </summary>
+	/// <param name="value">
+	/// The character to test.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the character is a letter, digit, or underscore; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool IsTypeIdentifierPart(char value)
-		=> char.IsLetterOrDigit(value) || value == '_';
+	{
+		return char.IsLetterOrDigit(value) || value == '_';
+	}
 }

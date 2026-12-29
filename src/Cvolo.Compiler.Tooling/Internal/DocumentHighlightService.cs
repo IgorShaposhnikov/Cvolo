@@ -20,20 +20,41 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </remarks>
 internal static class DocumentHighlightService
 {
+	/// <summary>
+	/// Computes the semantic highlights for the declaration bound at one document position.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing analysis and occurrence data.
+	/// </param>
+	/// <param name="document">
+	/// The document containing the requested position.
+	/// </param>
+	/// <param name="position">
+	/// The source position whose bound declaration is highlighted.
+	/// </param>
+	/// <returns>
+	/// The classified occurrences, or an empty list when the position has no bound declaration.
+	/// </returns>
 	internal static IReadOnlyList<ToolingDocumentHighlight> GetDocumentHighlights(ProjectSnapshot snapshot, DocumentSnapshot document, int position)
 	{
 		var analysis = snapshot.GetAnalysis();
-		if (analysis.BinderContext is null
-			|| !analysis.UnitsByDocument.TryGetValue(document.Id, out var unit)
-			|| unit is null)
+		if (analysis.BinderContext is null)
+		{
+			return [];
+		}
+
+		if (!analysis.UnitsByDocument.TryGetValue(document.Id, out var unit))
+		{
+			return [];
+		}
+
+		if (unit is null)
 		{
 			return [];
 		}
 
 		var context = analysis.BinderContext;
-		SyntaxNode? declaration;
-
-		declaration = ResolveDeclaration(snapshot, context, document.Id, unit, position);
+		var declaration = ResolveDeclaration(snapshot, context, document.Id, unit, position);
 
 		if (declaration is null)
 			return [];
@@ -57,6 +78,28 @@ internal static class DocumentHighlightService
 		return result;
 	}
 
+	/// <summary>
+	/// Resolves the declaration bound at a position, preferring the navigation index symbol before
+	/// falling back to the completion resolver.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing the navigation index.
+	/// </param>
+	/// <param name="context">
+	/// The binder context used for syntax-level resolution.
+	/// </param>
+	/// <param name="documentId">
+	/// The document containing the position.
+	/// </param>
+	/// <param name="unit">
+	/// The parsed unit used by completion resolution.
+	/// </param>
+	/// <param name="position">
+	/// The position whose declaration is resolved.
+	/// </param>
+	/// <returns>
+	/// The resolved declaration, or <see langword="null"/> when the position has no declaration.
+	/// </returns>
 	private static SyntaxNode? ResolveDeclaration(
 		ProjectSnapshot snapshot,
 		BindingContext context,
@@ -80,17 +123,28 @@ internal static class DocumentHighlightService
 	private static ReferenceAccessKind Classify(Dictionary<SyntaxNode, SyntaxNode?> parents, TextSpan span)
 	{
 		SyntaxNode? innermost = null;
+
 		foreach (var (node, _) in parents)
 		{
-			if (node.Span.Length <= 0 || node.Span.Start > span.Start || node.Span.End < span.Start + span.Length)
+			if (node.Span.Length <= 0)
+				continue;
+
+			if (node.Span.Start > span.Start)
+				continue;
+
+			if (node.Span.End < span.Start + span.Length)
 				continue;
 
 			if (innermost is null || node.Span.Length < innermost.Span.Length)
+			{
 				innermost = node;
+			}
 		}
 
 		if (innermost is null || !parents.TryGetValue(innermost, out var parent) || parent is null)
+		{
 			return ReferenceAccessKind.Declaration;
+		}
 
 		switch (parent)
 		{
@@ -101,31 +155,59 @@ internal static class DocumentHighlightService
 					"" => ReferenceAccessKind.Read,
 					_ => ReferenceAccessKind.ReadWrite,
 				};
+
 			case UnaryExpressionSyntax { Operator: "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix" } unary when ReferenceEquals(unary.Operand, innermost):
 				return ReferenceAccessKind.ReadWrite;
+
 			case MemberAccessExpressionSyntax or IdentifierExpressionSyntax or CallExpressionSyntax:
 				return ReferenceAccessKind.Read;
+
 			case StructFieldSyntax or UnionFieldSyntax or EnumVariantDeclarationSyntax or ParameterSyntax or VariableDeclarationSyntax:
 				// A declared name in a position the expression forms do not model: report it without a
 				// read/write colour rather than claiming an access the compiler never described.
 				return ReferenceAccessKind.Declaration;
+
 			default:
 				return ReferenceAccessKind.Read;
 		}
 	}
 
+	/// <summary>
+	/// Builds a child-to-parent map for the parsed syntax tree.
+	/// </summary>
+	/// <param name="root">
+	/// The root node whose descendants are mapped.
+	/// </param>
+	/// <returns>
+	/// The parent map used to classify occurrences.
+	/// </returns>
 	private static Dictionary<SyntaxNode, SyntaxNode?> ParentMap(SyntaxNode root)
 	{
 		var map = new Dictionary<SyntaxNode, SyntaxNode?>(ReferenceEqualityComparer.Instance);
 		Collect(root, null, map);
+
 		return map;
 	}
 
+	/// <summary>
+	/// Records the parent of a node and recursively visits its children.
+	/// </summary>
+	/// <param name="node">
+	/// The current node being recorded.
+	/// </param>
+	/// <param name="parent">
+	/// The parent of <paramref name="node"/>, or <see langword="null"/> for the root.
+	/// </param>
+	/// <param name="map">
+	/// The parent map being populated.
+	/// </param>
 	private static void Collect(SyntaxNode node, SyntaxNode? parent, Dictionary<SyntaxNode, SyntaxNode?> map)
 	{
 		map[node] = parent;
 
 		foreach (var child in node.GetChildren())
+		{
 			Collect(child, node, map);
+		}
 	}
 }

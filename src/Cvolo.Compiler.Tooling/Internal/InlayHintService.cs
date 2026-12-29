@@ -29,6 +29,24 @@ internal static class InlayHintService
 	/// </summary>
 	private const char Separator = ',';
 
+	/// <summary>
+	/// Computes inlay hints for a document range from the compiler's bound facts and layout data.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing the analysis products.
+	/// </param>
+	/// <param name="document">
+	/// The document whose requested range is inspected.
+	/// </param>
+	/// <param name="requestedRange">
+	/// The source range for which hints are produced.
+	/// </param>
+	/// <param name="options">
+	/// The enabled hint kinds for this request.
+	/// </param>
+	/// <returns>
+	/// The ordered inlay hints for the requested range.
+	/// </returns>
 	internal static IReadOnlyList<ToolingInlayHint> GetInlayHints(
 		ProjectSnapshot snapshot,
 		DocumentSnapshot document,
@@ -36,9 +54,17 @@ internal static class InlayHintService
 		ToolingInlayHintOptions options)
 	{
 		var analysis = snapshot.GetAnalysis();
-		if (analysis.BinderContext is null
-			|| !analysis.UnitsByDocument.TryGetValue(document.Id, out var unit)
-			|| unit is null)
+		if (analysis.BinderContext is null)
+		{
+			return [];
+		}
+
+		if (!analysis.UnitsByDocument.TryGetValue(document.Id, out var unit))
+		{
+			return [];
+		}
+
+		if (unit is null)
 		{
 			return [];
 		}
@@ -52,47 +78,79 @@ internal static class InlayHintService
 		// Resolution and layout projection share the current binder's gate.
 		// The requested document, not the last pass, owns the lexical scope.
 		using var resolution = context.EnterResolutionEnvironment(unit);
+
 		foreach (var (node, parent, enclosingFunction) in InRange(unit, requestedRange))
 		{
 			switch (node)
 			{
 				case VariableDeclarationSyntax variable when options.Types && variable.Type is null:
 					AddTypeHint(hints, context, source, variable, enclosingFunction);
+
 					break;
+
 				case CallExpressionSyntax call when options.Parameters:
 					AddParameterHints(hints, context, call);
+
 					break;
-				case FunctionDeclarationSyntax method when options.ReceiverMutability
-					&& method.Receiver == ReceiverContract.None
-					&& !method.IsAssociated
-					&& parent is ExtensionDeclarationSyntax owner:
-					AddReceiverHint(hints, context, source, unit, owner, method);
+
+				case FunctionDeclarationSyntax method when options.ReceiverMutability:
+					if (method.Receiver != ReceiverContract.None)
+					{
+						break;
+					}
+
+					if (method.IsAssociated)
+					{
+						break;
+					}
+
+					if (parent is ExtensionDeclarationSyntax owner)
+					{
+						AddReceiverHint(hints, context, source, unit, owner, method);
+					}
+
 					break;
+
 				case StructFieldSyntax field when options.Layout && parent is StructDeclarationSyntax structDeclaration:
 					AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, structDeclaration));
+
 					break;
+
 				case UnionFieldSyntax field when options.Layout && parent is UnionDeclarationSyntax unionDeclaration:
 					AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, unionDeclaration));
+
 					break;
+
 				case EnumVariantDeclarationSyntax variant when options.EnumValues && parent is EnumDeclarationSyntax enumDeclaration:
 					AddEnumValueHint(hints, context, types, variant, enumDeclaration);
+
 					break;
 			}
 		}
 
-		return [.. hints.OrderBy(hint => hint.Position).ThenBy(hint => hint.Kind)];
+		return
+		[
+			.. hints
+				.OrderBy(hint => hint.Position)
+				.ThenBy(hint => hint.Kind)
+		];
 	}
 
 	/// <summary>
-	/// §28: an inferred local type, shown only where the source omitted the type and the
+	/// Ã‚Â§28: an inferred local type, shown only where the source omitted the type and the
 	/// enclosing function has a published concrete HIR body. The text is the bound variable's
 	/// own type, never a reconstruction of the type name from the initializer or a recovered body.
 	/// </summary>
 	private static void AddTypeHint(List<ToolingInlayHint> hints, BindingContext context, string source, VariableDeclarationSyntax variable,
 		FunctionDeclarationSyntax? enclosingFunction)
 	{
-		if (enclosingFunction is null || context.GetHirBody(enclosingFunction) is null
-			|| !context.VariableSymbols.TryGetValue(variable, out var symbol))
+		if (enclosingFunction is null)
+			return;
+
+		if (context.GetHirBody(enclosingFunction) is null)
+			return;
+
+		if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
 			return;
 
 		var typeName = symbol.Type.Name;
@@ -116,25 +174,46 @@ internal static class InlayHintService
 			PaddingLeft: false));
 	}
 
+	/// <summary>
+	/// Checks whether the token immediately before an inferred variable name is the source's
+	/// <c>var</c> or <c>val</c> inference marker.
+	/// </summary>
+	/// <param name="source">
+	/// The captured document source text.
+	/// </param>
+	/// <param name="nameStart">
+	/// The start offset of the declared variable name.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the preceding token spells an inference marker; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool EndsWithInferenceMarker(string source, int nameStart)
 	{
 		var index = nameStart - 1;
+
 		while (index >= 0 && char.IsWhiteSpace(source[index]))
+		{
 			index--;
+		}
 
 		var end = index;
+
 		while (index >= 0 && (char.IsLetterOrDigit(source[index]) || source[index] == '_'))
+		{
 			index--;
+		}
 
 		if (end < 0 || index == end)
 			return false;
 
-		return source.AsSpan(index + 1, end - index).SequenceEqual("var")
-			|| source.AsSpan(index + 1, end - index).SequenceEqual("val");
+		var marker = source.AsSpan(index + 1, end - index);
+
+		return marker.SequenceEqual("var") || marker.SequenceEqual("val");
 	}
 
 	/// <summary>
-	/// §29-32: the resolved callable's parameter name in front of each argument. A receiver is never
+	/// Ã‚Â§29-32: the resolved callable's parameter name in front of each argument. A receiver is never
 	/// hinted (the synthetic parameter-0 "this" is an ABI parameter, not a source argument), and an
 	/// argument that already spells the parameter name is left alone. Only a published HIR selection
 	/// supplies parameter identities; unavailable or recovery calls contribute no hint.
@@ -154,6 +233,7 @@ internal static class InlayHintService
 		}
 
 		var writtenCount = Math.Min(selection.WrittenArgumentCount, call.Arguments.Count);
+
 		for (var i = 0; i < writtenCount && i < selection.Arguments.Length; i++)
 		{
 			int? ordinal = selection.Arguments[i].ParameterOrdinal;
@@ -183,7 +263,7 @@ internal static class InlayHintService
 	}
 
 	/// <summary>
-	/// §33: the receiver's final mutability, shown only where the source omitted the contract. The
+	/// Ã‚Â§33: the receiver's final mutability, shown only where the source omitted the contract. The
 	/// classification is the one the validation pass wrote onto the registered symbol, so a hint never
 	/// contradicts the body the compiler accepted.
 	/// </summary>
@@ -226,7 +306,7 @@ internal static class InlayHintService
 	}
 
 	/// <summary>
-	/// §34: where a field sits in its type. Tail padding is intentionally not repeated here; it stays
+	/// Ã‚Â§34: where a field sits in its type. Tail padding is intentionally not repeated here; it stays
 	/// in the layout CodeLens and in the layout inspection so it is reported exactly once.
 	/// </summary>
 	private static void AddFieldLayoutHint(List<ToolingInlayHint> hints, string fieldName, Cvolo.Core.Diagnostics.TextSpan span, TypeLayoutInspection? layout)
@@ -237,11 +317,8 @@ internal static class InlayHintService
 		if (layout.Members.FirstOrDefault(candidate => candidate.Name == fieldName) is not { } member)
 			return;
 
-		var paddingBefore = layout.Padding.FirstOrDefault(candidate =>
-				candidate.Kind == ToolingPaddingKind.Internal
-				&& candidate.Offset + candidate.Size == member.Offset) is { Size: > 0 } pad
-			? pad.Size
-			: 0L;
+		var padding = layout.Padding.FirstOrDefault(candidate => candidate.Kind == ToolingPaddingKind.Internal && candidate.Offset + candidate.Size == member.Offset);
+		var paddingBefore = padding is { Size: > 0 } pad ? pad.Size : 0L;
 
 		var suffix = paddingBefore > 0 ? $"{Separator} pad {paddingBefore} before" : string.Empty;
 
@@ -260,7 +337,7 @@ internal static class InlayHintService
 	}
 
 	/// <summary>
-	/// §35: the compiler-selected value of an enum variant, or nothing when the source already spells
+	/// Ã‚Â§35: the compiler-selected value of an enum variant, or nothing when the source already spells
 	/// one out or the variant never resolved.
 	/// </summary>
 	private static void AddEnumValueHint(
@@ -296,9 +373,25 @@ internal static class InlayHintService
 			return null;
 
 		var index = source.IndexOf(')', start, limit - start);
+
 		return index < 0 ? null : index + 1;
 	}
 
+	/// <summary>
+	/// Resolves and caches the semantic type named by a struct, union, or enum declaration.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used for type resolution.
+	/// </param>
+	/// <param name="cache">
+	/// The per-request declaration-to-type cache.
+	/// </param>
+	/// <param name="declaration">
+	/// The type declaration whose semantic type is requested.
+	/// </param>
+	/// <returns>
+	/// The resolved type, or <see langword="null"/> when no type name or resolution is available.
+	/// </returns>
 	private static TypeSymbol? TypeOf(BindingContext context, Dictionary<SyntaxNode, TypeSymbol?> cache, SyntaxNode declaration)
 	{
 		if (cache.TryGetValue(declaration, out var cached))
@@ -314,6 +407,7 @@ internal static class InlayHintService
 
 		var resolved = name is null ? null : context.ResolveType(name);
 		cache[declaration] = resolved;
+
 		return resolved;
 	}
 
@@ -326,12 +420,19 @@ internal static class InlayHintService
 		if (cache.TryGetValue(declaration, out var cached))
 			return cached;
 
-		var inspected = TypeOf(context, new Dictionary<SyntaxNode, TypeSymbol?>(), declaration) is { } type
-			&& context.LayoutService.TryInspect(type, out var layout)
-			? TypeLayoutAdapter.ToTooling(layout)
-			: null;
+		var type = TypeOf(context, new Dictionary<SyntaxNode, TypeSymbol?>(), declaration);
+		TypeLayoutInspection? inspected = null;
+
+		if (type is { } resolvedType)
+		{
+			if (context.LayoutService.TryInspect(resolvedType, out var layout))
+			{
+				inspected = TypeLayoutAdapter.ToTooling(layout);
+			}
+		}
 
 		cache[declaration] = inspected;
+
 		return inspected;
 	}
 
@@ -355,13 +456,29 @@ internal static class InlayHintService
 			// remaining valid syntax available instead of failing the request.
 			if (child is null)
 				continue;
+
 			// The recursion already knows each node's own parent; only a direct child, which the
 			// recursion reported without one, is attributed to this frame.
 			foreach (var entry in InRange(child, range, currentFunction))
+			{
 				yield return (entry.Node, entry.Parent ?? root, entry.EnclosingFunction);
+			}
 		}
 	}
 
+	/// <summary>
+	/// Checks whether a syntax span overlaps the requested inlay hint range, treating a zero-length
+	/// range as the caret position.
+	/// </summary>
+	/// <param name="span">
+	/// The syntax span to test.
+	/// </param>
+	/// <param name="range">
+	/// The requested hint range or caret position.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the span intersects the range; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool Contains(Cvolo.Core.Diagnostics.TextSpan span, TextSpan range)
 	{
 		if (span.Length <= 0)
@@ -373,11 +490,32 @@ internal static class InlayHintService
 		return range.Length == 0 ? span.Start <= range.Start : span.Start < range.Start + range.Length;
 	}
 
+	/// <summary>
+	/// Locates a declaration name inside its declaration span without accepting matches outside the
+	/// declared bounds.
+	/// </summary>
+	/// <param name="source">
+	/// The captured document source text.
+	/// </param>
+	/// <param name="span">
+	/// The declaration span that bounds the search.
+	/// </param>
+	/// <param name="name">
+	/// The declared name to find.
+	/// </param>
+	/// <param name="position">
+	/// Receives the name start offset, or 0 when the lookup fails.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the name is found within the declaration; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool TryIndexOf(string source, Cvolo.Core.Diagnostics.TextSpan span, string name, out int position)
 	{
 		if (name.Length == 0 || span.Start < 0 || span.End > source.Length)
 		{
 			position = 0;
+
 			return false;
 		}
 
@@ -385,10 +523,12 @@ internal static class InlayHintService
 		if (index < 0 || index + name.Length > span.End)
 		{
 			position = 0;
+
 			return false;
 		}
 
 		position = index;
+
 		return true;
 	}
 }

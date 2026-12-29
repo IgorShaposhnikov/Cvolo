@@ -16,6 +16,18 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class ImplementationNavigation
 {
+	/// <summary>
+	/// Resolves every concrete implementation or conformance of a contract symbol.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing navigation and semantic analysis data.
+	/// </param>
+	/// <param name="symbol">
+	/// The interface, protocol, or contract member symbol to resolve.
+	/// </param>
+	/// <returns>
+	/// The concrete implementation locations, or an empty list when the symbol is unsupported.
+	/// </returns>
 	internal static IReadOnlyList<ToolingImplementation> GetImplementations(ProjectSnapshot snapshot, SymbolId symbol)
 	{
 		ArgumentNullException.ThrowIfNull(snapshot);
@@ -75,39 +87,92 @@ internal static class ImplementationNavigation
 				continue;
 			}
 
-			UnderUnit(context, unit, () =>
-			{
-				foreach (var extension in Descendants(unit).OfType<ExtensionDeclarationSyntax>())
-				{
-					if (string.IsNullOrEmpty(extension.ConformsTo))
-					{
-						continue;
-					}
-
-					var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
-					if (concrete is null
-						|| !context.HasInterfaceConformance(concrete, interfaceSymbol))
-					{
-						continue;
-					}
-
-					if (seen.Add((documentId, extension.NameSpan.Start)))
-					{
-						results.Add(new ToolingImplementation(
-							ToolingImplementationKind.Implements,
-							new SymbolDefinition(
-								documentId,
-								new TextSpan(extension.Span.Start, extension.Span.Length),
-								new TextSpan(extension.NameSpan.Start, extension.NameSpan.Length)),
-							extension.ExtendedTypeName));
-					}
-				}
-			});
+			UnderUnit(context, unit, () => CollectNominalConformers(context, interfaceSymbol, documentId, unit, results, seen));
 		}
 
 		return results;
 	}
 
+	/// <summary>
+	/// Collects the conforming extension blocks of one compilation unit inside its resolution
+	/// environment so nominal conformance filtering stays separate from unit traversal.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used to resolve and check extension types.
+	/// </param>
+	/// <param name="interfaceSymbol">
+	/// The interface symbol whose conformance set is checked.
+	/// </param>
+	/// <param name="documentId">
+	/// The document identifier owning the unit.
+	/// </param>
+	/// <param name="unit">
+	/// The compilation unit whose extensions are inspected.
+	/// </param>
+	/// <param name="results">
+	/// The implementation accumulator.
+	/// </param>
+	/// <param name="seen">
+	/// The set of implementation starts already recorded.
+	/// </param>
+	private static void CollectNominalConformers(
+		BindingContext context,
+		InterfaceTypeSymbol interfaceSymbol,
+		DocumentId documentId,
+		CompilationUnitSyntax unit,
+		List<ToolingImplementation> results,
+		HashSet<(DocumentId, int)> seen)
+	{
+		foreach (var extension in Descendants(unit).OfType<ExtensionDeclarationSyntax>())
+		{
+			if (string.IsNullOrEmpty(extension.ConformsTo))
+			{
+				continue;
+			}
+
+			var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
+			if (concrete is null)
+			{
+				continue;
+			}
+
+			if (!context.HasInterfaceConformance(concrete, interfaceSymbol))
+			{
+				continue;
+			}
+
+			var isNewConformer = seen.Add((documentId, extension.NameSpan.Start));
+			if (isNewConformer)
+			{
+				results.Add(new ToolingImplementation(
+					ToolingImplementationKind.Implements,
+					new SymbolDefinition(
+						documentId,
+						new TextSpan(extension.Span.Start, extension.Span.Length),
+						new TextSpan(extension.NameSpan.Start, extension.NameSpan.Length)),
+					extension.ExtendedTypeName));
+			}
+		}
+	}
+
+	/// <summary>
+	/// Resolves the concrete extension methods that implement one interface member.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing analysis data.
+	/// </param>
+	/// <param name="navigation">
+	/// The navigation index associated with the snapshot.
+	/// </param>
+	/// <param name="context">
+	/// The binder context used to resolve the owning interface and conforming types.
+	/// </param>
+	/// <param name="member">
+	/// The interface member declaration whose implementations are requested.
+	/// </param>
+	/// <returns>
+	/// The matching extension method implementations.
+	/// </returns>
 	private static IReadOnlyList<ToolingImplementation> InterfaceMemberImplementations(
 		ProjectSnapshot snapshot,
 		NavigationIndex navigation,
@@ -137,7 +202,8 @@ internal static class ImplementationNavigation
 					continue;
 				}
 
-				if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
+				var isNewImplementation = seen.Add((extension.DocumentId, method.NameSpan.Start));
+				if (isNewImplementation)
 				{
 					results.Add(new ToolingImplementation(
 						ToolingImplementationKind.Implements,
@@ -153,6 +219,24 @@ internal static class ImplementationNavigation
 		return results;
 	}
 
+	/// <summary>
+	/// Resolves the concrete types that structurally conform to one protocol.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing navigation and analysis data.
+	/// </param>
+	/// <param name="navigation">
+	/// The navigation index used to locate each concrete declaration.
+	/// </param>
+	/// <param name="context">
+	/// The binder context providing the protocol and concrete types.
+	/// </param>
+	/// <param name="protocolName">
+	/// The protocol name whose conformers are requested.
+	/// </param>
+	/// <returns>
+	/// The distinct conforming concrete type declarations.
+	/// </returns>
 	private static IReadOnlyList<ToolingImplementation> StructuralConformers(
 		ProjectSnapshot snapshot,
 		NavigationIndex navigation,
@@ -176,8 +260,14 @@ internal static class ImplementationNavigation
 				continue;
 			}
 
-			if (DeclarationOf(navigation, type) is { } definition
-				&& seen.Add((definition.DocumentId, definition.SelectionSpan.Start)))
+			var definition = DeclarationOf(navigation, type);
+			if (definition is null)
+			{
+				continue;
+			}
+
+			var isNewConformer = seen.Add((definition.DocumentId, definition.SelectionSpan.Start));
+			if (isNewConformer)
 			{
 				results.Add(new ToolingImplementation(
 					ToolingImplementationKind.ConformsTo,
@@ -189,6 +279,24 @@ internal static class ImplementationNavigation
 		return results;
 	}
 
+	/// <summary>
+	/// Resolves the concrete extension methods that satisfy one protocol member.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing analysis data.
+	/// </param>
+	/// <param name="navigation">
+	/// The navigation index associated with the snapshot.
+	/// </param>
+	/// <param name="context">
+	/// The binder context used to resolve the protocol and concrete types.
+	/// </param>
+	/// <param name="member">
+	/// The protocol member declaration whose implementations are requested.
+	/// </param>
+	/// <returns>
+	/// The matching extension method implementations with ambiguity facts.
+	/// </returns>
 	private static IReadOnlyList<ToolingImplementation> ProtocolMemberImplementations(
 		ProjectSnapshot snapshot,
 		NavigationIndex navigation,
@@ -219,6 +327,7 @@ internal static class ImplementationNavigation
 
 			var leaf = TypeLayoutView.LeafType(type.Name);
 			var ambiguous = contracts.TryFindAmbiguousProtocolMember(type, protocolSymbol, out _);
+
 			foreach (var extension in ExtensionsOf(context, analysis, leaf))
 			{
 				foreach (var method in extension.Extension.Methods)
@@ -228,7 +337,8 @@ internal static class ImplementationNavigation
 						continue;
 					}
 
-					if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
+					var isNewImplementation = seen.Add((extension.DocumentId, method.NameSpan.Start));
+					if (isNewImplementation)
 					{
 						results.Add(new ToolingImplementation(
 							ToolingImplementationKind.ConformsTo,
@@ -246,6 +356,21 @@ internal static class ImplementationNavigation
 		return results;
 	}
 
+	/// <summary>
+	/// Enumerates extension blocks that nominally conform to one interface.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used to check interface conformance.
+	/// </param>
+	/// <param name="analysis">
+	/// The analyzed project whose units are scanned.
+	/// </param>
+	/// <param name="interfaceSymbol">
+	/// The interface symbol whose conforming extensions are enumerated.
+	/// </param>
+	/// <returns>
+	/// The conforming extension blocks paired with their owning document and unit.
+	/// </returns>
 	private static IEnumerable<(DocumentId DocumentId, CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Extension)> ConformingExtensions(
 		BindingContext context,
 		AnalyzedProject analysis,
@@ -266,8 +391,12 @@ internal static class ImplementationNavigation
 				}
 
 				var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
-				if (concrete is not null
-					&& context.HasInterfaceConformance(concrete, interfaceSymbol))
+				if (concrete is null)
+				{
+					continue;
+				}
+
+				if (context.HasInterfaceConformance(concrete, interfaceSymbol))
 				{
 					yield return (documentId, unit, extension);
 				}
@@ -275,6 +404,21 @@ internal static class ImplementationNavigation
 		}
 	}
 
+	/// <summary>
+	/// Enumerates extension blocks whose extended type resolves to one leaf type name.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used to resolve extension receiver types.
+	/// </param>
+	/// <param name="analysis">
+	/// The analyzed project whose units are scanned.
+	/// </param>
+	/// <param name="leafName">
+	/// The leaf type name shared by matching extension receivers.
+	/// </param>
+	/// <returns>
+	/// The matching extension blocks paired with their owning document.
+	/// </returns>
 	private static IEnumerable<(DocumentId DocumentId, ExtensionDeclarationSyntax Extension)> ExtensionsOf(
 		BindingContext context,
 		AnalyzedProject analysis,
@@ -298,6 +442,29 @@ internal static class ImplementationNavigation
 		}
 	}
 
+	/// <summary>
+	/// Checks whether a concrete type conforms to a protocol at any declaration unit owning the
+	/// conformance decision.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used to enter each unit environment.
+	/// </param>
+	/// <param name="analysis">
+	/// The analyzed project whose units are checked.
+	/// </param>
+	/// <param name="contracts">
+	/// The contract service used for structural conformance checks.
+	/// </param>
+	/// <param name="type">
+	/// The concrete type to validate.
+	/// </param>
+	/// <param name="protocol">
+	/// The protocol symbol to check against.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the type conforms in any unit environment; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool ConformsAnywhere(
 		BindingContext context,
 		AnalyzedProject analysis,
@@ -314,6 +481,7 @@ internal static class ImplementationNavigation
 
 			var conforms = false;
 			UnderUnit(context, unit, () => conforms = contracts.ConformsToProtocol(type, protocol));
+
 			if (conforms)
 			{
 				return true;
@@ -323,9 +491,19 @@ internal static class ImplementationNavigation
 		return false;
 	}
 
+	/// <summary>
+	/// Enumerates the distinct concrete struct and union types visible to the binder.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context providing concrete type tables.
+	/// </param>
+	/// <returns>
+	/// The distinct concrete types in struct-then-union order.
+	/// </returns>
 	private static IEnumerable<TypeSymbol> ConcreteTypes(BindingContext context)
 	{
 		var seen = new HashSet<string>(StringComparer.Ordinal);
+
 		foreach (var type in context.StructTypes.Values)
 		{
 			if (seen.Add(type.Name))
@@ -343,6 +521,21 @@ internal static class ImplementationNavigation
 		}
 	}
 
+	/// <summary>
+	/// Resolves an interface symbol inside the compilation unit that declares it.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used for type resolution.
+	/// </param>
+	/// <param name="analysis">
+	/// The analyzed project used to choose the declaring unit.
+	/// </param>
+	/// <param name="name">
+	/// The interface type name to resolve.
+	/// </param>
+	/// <returns>
+	/// The resolved interface symbol, or <see langword="null"/> when it does not resolve.
+	/// </returns>
 	private static InterfaceTypeSymbol? ResolveInterface(BindingContext context, AnalyzedProject analysis, string name)
 	{
 		var declared = FindDeclaringUnit(analysis, name);
@@ -353,9 +546,25 @@ internal static class ImplementationNavigation
 
 		InterfaceTypeSymbol? symbol = null;
 		UnderUnit(context, declared, () => symbol = context.ResolveType(context.NormalizeGenericName(name)) as InterfaceTypeSymbol);
+
 		return symbol;
 	}
 
+	/// <summary>
+	/// Resolves a protocol symbol inside the compilation unit that declares it.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context used for type resolution.
+	/// </param>
+	/// <param name="analysis">
+	/// The analyzed project used to choose the declaring unit.
+	/// </param>
+	/// <param name="name">
+	/// The protocol type name to resolve.
+	/// </param>
+	/// <returns>
+	/// The resolved protocol symbol, or <see langword="null"/> when it does not resolve.
+	/// </returns>
 	private static ProtocolTypeSymbol? ResolveProtocol(BindingContext context, AnalyzedProject analysis, string name)
 	{
 		var declared = FindDeclaringUnit(analysis, name);
@@ -366,9 +575,23 @@ internal static class ImplementationNavigation
 
 		ProtocolTypeSymbol? symbol = null;
 		UnderUnit(context, declared, () => symbol = context.ResolveType(context.NormalizeGenericName(name)) as ProtocolTypeSymbol);
+
 		return symbol;
 	}
 
+	/// <summary>
+	/// Finds the first compilation unit declaring a matching interface or protocol name, falling
+	/// back to the first parsed unit when no declaration exists.
+	/// </summary>
+	/// <param name="analysis">
+	/// The analyzed project whose units are checked.
+	/// </param>
+	/// <param name="name">
+	/// The interface or protocol name to locate.
+	/// </param>
+	/// <returns>
+	/// The declaring unit, or the first available parsed unit.
+	/// </returns>
 	private static CompilationUnitSyntax? FindDeclaringUnit(AnalyzedProject analysis, string name)
 	{
 		foreach (var unit in analysis.UnitsByDocument.Values)
@@ -382,14 +605,41 @@ internal static class ImplementationNavigation
 		return analysis.UnitsByDocument.Values.FirstOrDefault(static unit => unit is not null);
 	}
 
+	/// <summary>
+	/// Checks whether a compilation unit contains a declaration with the requested interface or
+	/// protocol name.
+	/// </summary>
+	/// <param name="unit">
+	/// The compilation unit to scan.
+	/// </param>
+	/// <param name="name">
+	/// The declaration name to find.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when a matching declaration exists; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool DeclarationExists(CompilationUnitSyntax unit, string name)
-		=> Descendants(unit).Any(node => node switch
+	{
+		return Descendants(unit).Any(node => node switch
 		{
 			InterfaceDeclarationSyntax iface => iface.Name == name,
 			ProtocolDeclarationSyntax protocol => protocol.Name == name,
 			_ => false,
 		});
+	}
 
+	/// <summary>
+	/// Finds the interface declaration and unit that own an interface member.
+	/// </summary>
+	/// <param name="analysis">
+	/// The analyzed project whose units are searched.
+	/// </param>
+	/// <param name="member">
+	/// The interface member declaration to locate.
+	/// </param>
+	/// <returns>
+	/// The owning document, unit, and interface declaration, or <see langword="null"/> when absent.
+	/// </returns>
 	private static (DocumentId DocumentId, CompilationUnitSyntax Unit, InterfaceDeclarationSyntax Interface)? FindOwningInterface(
 		AnalyzedProject analysis,
 		InterfaceMethodDeclarationSyntax member)
@@ -413,6 +663,18 @@ internal static class ImplementationNavigation
 		return null;
 	}
 
+	/// <summary>
+	/// Finds the protocol declaration and unit that own a protocol member.
+	/// </summary>
+	/// <param name="analysis">
+	/// The analyzed project whose units are searched.
+	/// </param>
+	/// <param name="member">
+	/// The protocol member declaration to locate.
+	/// </param>
+	/// <returns>
+	/// The owning document, unit, and protocol declaration, or <see langword="null"/> when absent.
+	/// </returns>
 	private static (DocumentId DocumentId, CompilationUnitSyntax Unit, ProtocolDeclarationSyntax Protocol)? FindOwningProtocol(
 		AnalyzedProject analysis,
 		ProtocolMethodDeclarationSyntax member)
@@ -436,6 +698,18 @@ internal static class ImplementationNavigation
 		return null;
 	}
 
+	/// <summary>
+	/// Resolves the first source definition of a concrete type.
+	/// </summary>
+	/// <param name="navigation">
+	/// The navigation index providing type symbols and definitions.
+	/// </param>
+	/// <param name="type">
+	/// The concrete type whose declaration is requested.
+	/// </param>
+	/// <returns>
+	/// The first symbol definition, or <see langword="null"/> when no definition exists.
+	/// </returns>
 	private static SymbolDefinition? DeclarationOf(NavigationIndex navigation, TypeSymbol type)
 	{
 		var leaf = TypeLayoutView.LeafType(type.Name);
@@ -444,27 +718,95 @@ internal static class ImplementationNavigation
 			return null;
 		}
 
-		return navigation.FindTypeSymbol(leaf) is { } symbol && navigation.Definitions(symbol) is { Count: > 0 } found
-			? found[0]
-			: null;
+		if (navigation.FindTypeSymbol(leaf) is not { } symbol)
+			return null;
+
+		if (navigation.Definitions(symbol) is not { Count: > 0 } found)
+			return null;
+
+		return found[0];
 	}
 
+	/// <summary>
+	/// Runs a side-effecting action inside the resolution environment of one compilation unit.
+	/// </summary>
+	/// <param name="context">
+	/// The binder context entering the unit environment.
+	/// </param>
+	/// <param name="unit">
+	/// The compilation unit whose environment is entered.
+	/// </param>
+	/// <param name="action">
+	/// The action executed inside that environment.
+	/// </param>
 	private static void UnderUnit(BindingContext context, CompilationUnitSyntax unit, Action action)
 	{
 		using var resolution = context.EnterResolutionEnvironment(unit);
 		action();
 	}
 
+	/// <summary>
+	/// Checks whether an extension method implements an interface member by name, return type, and
+	/// parameter types.
+	/// </summary>
+	/// <param name="method">
+	/// The candidate extension method.
+	/// </param>
+	/// <param name="member">
+	/// The interface member declaration to match.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the method implements the member; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool Implements(FunctionDeclarationSyntax method, InterfaceMethodDeclarationSyntax member)
-		=> method.Name == member.Name
-			&& method.ReturnType == member.ReturnType
-			&& TypesMatch(method.Parameters, member.Parameters);
+	{
+		if (method.Name != member.Name)
+			return false;
 
+		if (method.ReturnType != member.ReturnType)
+			return false;
+
+		return TypesMatch(method.Parameters, member.Parameters);
+	}
+
+	/// <summary>
+	/// Checks whether an extension method satisfies a protocol member by name, return type, and
+	/// parameter types.
+	/// </summary>
+	/// <param name="method">
+	/// The candidate extension method.
+	/// </param>
+	/// <param name="member">
+	/// The protocol member declaration to match.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the method matches the member; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool MemberMatches(FunctionDeclarationSyntax method, ProtocolMethodDeclarationSyntax member)
-		=> method.Name == member.Name
-			&& method.ReturnType == member.ReturnType
-			&& TypesMatch(method.Parameters, member.Parameters);
+	{
+		if (method.Name != member.Name)
+			return false;
 
+		if (method.ReturnType != member.ReturnType)
+			return false;
+
+		return TypesMatch(method.Parameters, member.Parameters);
+	}
+
+	/// <summary>
+	/// Compares two parameter lists by count and declared parameter type.
+	/// </summary>
+	/// <param name="method">
+	/// The candidate method's parameter list.
+	/// </param>
+	/// <param name="member">
+	/// The contract member's parameter list.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when both parameter lists have identical types; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool TypesMatch(IReadOnlyList<ParameterSyntax> method, IReadOnlyList<ParameterSyntax> member)
 	{
 		if (method.Count != member.Count)
@@ -483,11 +825,21 @@ internal static class ImplementationNavigation
 		return true;
 	}
 
+	/// <summary>
+	/// Enumerates a syntax node and all descendants in parent-first order.
+	/// </summary>
+	/// <param name="node">
+	/// The root node whose descendants are enumerated.
+	/// </param>
+	/// <returns>
+	/// The descendant nodes in traversal order.
+	/// </returns>
 	private static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 	{
 		foreach (var child in node.GetChildren())
 		{
 			yield return child;
+
 			foreach (var nested in Descendants(child))
 			{
 				yield return nested;

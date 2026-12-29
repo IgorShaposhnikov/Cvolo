@@ -970,11 +970,11 @@ internal sealed class ScalarHirBuilder(
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 		{
 			if (existing is not HirArrayShape)
-		{
-			return false;
-		}
+			{
+				return false;
+			}
 
-		return !IsOwnedStorage(type.Identity);
+			return !IsOwnedStorage(type.Identity);
 		}
 
 		if (!_activeShapes.Add(type.Identity))

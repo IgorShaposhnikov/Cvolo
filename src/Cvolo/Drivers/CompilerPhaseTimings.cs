@@ -9,13 +9,29 @@ namespace Cvolo.Drivers;
 /// </summary>
 internal sealed class CompilerPhaseTimings : IDisposable
 {
+	/// <summary>
+	/// Optional output path receiving measured phase timings.
+	/// </summary>
 	private readonly string? _path;
+
+	/// <summary>
+	/// Collected timing entries, or null when timing is disabled.
+	/// </summary>
 	private readonly List<string>? _entries;
+
+	/// <summary>
+	/// Monotonic timestamp of the previous completed phase.
+	/// </summary>
 	private long _previous;
 
+	/// <summary>
+	/// Creates a timing receipt writing to an optional output path.
+	/// </summary>
+	/// <param name="path">Destination file path, or null when timing is disabled.</param>
 	private CompilerPhaseTimings(string? path)
 	{
 		_path = path;
+
 		if (path is not null)
 		{
 			_entries = [];
@@ -23,15 +39,23 @@ internal sealed class CompilerPhaseTimings : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Starts optional phase timing from the environment-configured output path.
+	/// </summary>
+	/// <returns>
+	/// A timing receipt, enabled only when the environment variable is set.
+	/// </returns>
 	internal static CompilerPhaseTimings Start()
 	{
 		var path = Environment.GetEnvironmentVariable("CVOLO_COMPILER_TIMINGS_PATH");
+
 		return new CompilerPhaseTimings(string.IsNullOrWhiteSpace(path) ? null : path);
 	}
 
 	/// <summary>
 	/// Records the elapsed interval since the preceding completed phase.
 	/// </summary>
+	/// <param name="phase">Name of the phase that just completed.</param>
 	internal void Mark(string phase)
 	{
 		if (_entries is null)
@@ -39,16 +63,21 @@ internal sealed class CompilerPhaseTimings : IDisposable
 
 		var now = Stopwatch.GetTimestamp();
 		var elapsed = Stopwatch.GetElapsedTime(_previous, now).TotalMilliseconds;
-		_entries.Add(phase + "\t" + elapsed.ToString("F3", CultureInfo.InvariantCulture));
+		var elapsedText = elapsed.ToString("F3", CultureInfo.InvariantCulture);
+		_entries.Add(phase + "\t" + elapsedText);
 		_previous = now;
 	}
 
+	/// <summary>
+	/// Records the remaining phase and writes the timing receipt when enabled.
+	/// </summary>
 	public void Dispose()
 	{
 		if (_entries is null)
 			return;
 
 		Mark("remaining");
+
 		try
 		{
 			File.WriteAllLines(_path!, _entries);

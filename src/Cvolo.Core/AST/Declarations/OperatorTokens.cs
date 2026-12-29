@@ -19,10 +19,15 @@ namespace Cvolo.Core.AST.Declarations;
 /// </remarks>
 public static class OperatorTokens
 {
-	/// <summary>Common prefix of every mangled operator token.</summary>
+	/// <summary>
+	/// Common prefix of every mangled operator token.
+	/// </summary>
 	public const string Prefix = "op_";
 
-	private static readonly Dictionary<string, string> BinaryTokens = new(StringComparer.Ordinal)
+	/// <summary>
+	/// Maps binary operator spellings to their mangled tokens.
+	/// </summary>
+	private static readonly Dictionary<string, string> _binaryTokens = new(StringComparer.Ordinal)
 	{
 		["+"] = Prefix + "add",
 		["-"] = Prefix + "sub",
@@ -42,7 +47,10 @@ public static class OperatorTokens
 		[">>"] = Prefix + "rshift"
 	};
 
-	private static readonly Dictionary<string, string> UnaryTokens = new(StringComparer.Ordinal)
+	/// <summary>
+	/// Maps unary operator spellings to their mangled tokens.
+	/// </summary>
+	private static readonly Dictionary<string, string> _unaryTokens = new(StringComparer.Ordinal)
 	{
 		["+"] = Prefix + "pos",
 		["-"] = Prefix + "neg",
@@ -50,7 +58,10 @@ public static class OperatorTokens
 		["~"] = Prefix + "bnot"
 	};
 
-	private static readonly Dictionary<string, string> Spellings = new(StringComparer.Ordinal)
+	/// <summary>
+	/// Maps mangled operator tokens back to their source spellings.
+	/// </summary>
+	private static readonly Dictionary<string, string> _spellings = new(StringComparer.Ordinal)
 	{
 		[Prefix + "add"] = "+",
 		[Prefix + "sub"] = "-",
@@ -74,49 +85,100 @@ public static class OperatorTokens
 		[Prefix + "bnot"] = "~"
 	};
 
-	/// <summary>Spellings that are overloadable in binary position, in declaration-set order.</summary>
-	public static IReadOnlyCollection<string> BinarySpellings => BinaryTokens.Keys;
+	/// <summary>
+	/// Spellings that are overloadable in binary position, in declaration-set order.
+	/// </summary>
+	public static IReadOnlyCollection<string> BinarySpellings
+	{
+		get => _binaryTokens.Keys;
+	}
 
-	/// <summary>Spellings that are overloadable in unary position, in declaration-set order.</summary>
-	public static IReadOnlyCollection<string> UnarySpellings => UnaryTokens.Keys;
+	/// <summary>
+	/// Spellings that are overloadable in unary position, in declaration-set order.
+	/// </summary>
+	public static IReadOnlyCollection<string> UnarySpellings
+	{
+		get => _unaryTokens.Keys;
+	}
 
 	/// <summary>
 	/// True when the spelling can be overloaded in the given position.
 	/// </summary>
 	public static bool IsOverloadable(string spelling, bool unary)
-		=> unary ? UnaryTokens.ContainsKey(spelling) : BinaryTokens.ContainsKey(spelling);
+	{
+		if (unary)
+		{
+			return _unaryTokens.ContainsKey(spelling);
+		}
+
+		return _binaryTokens.ContainsKey(spelling);
+	}
 
 	/// <summary>
 	/// The mangled token for a spelling in the given position, or null when the spelling is not
 	/// overloadable there (which includes assignment, for every position).
 	/// </summary>
 	public static string? TryGetToken(string spelling, bool unary)
-		=> (unary ? UnaryTokens : BinaryTokens).TryGetValue(spelling, out var token) ? token : null;
+	{
+		var tokens = unary ? _unaryTokens : _binaryTokens;
+
+		return tokens.TryGetValue(spelling, out var token) ? token : null;
+	}
 
 	/// <summary>
 	/// The source spelling a mangled token was declared with, or null when the token does not
 	/// belong to the overloadable operator set.
 	/// </summary>
 	public static string? TryGetSpelling(string token)
-		=> Spellings.TryGetValue(token, out var spelling) ? spelling : null;
+	{
+		return _spellings.TryGetValue(token, out var spelling) ? spelling : null;
+	}
 
-	/// <summary>True when the name is a mangled operator token rather than an ordinary identifier.</summary>
+	/// <summary>
+	/// True when the name is a mangled operator token rather than an ordinary identifier.
+	/// </summary>
 	public static bool IsOperatorToken(string? name)
-		=> name is not null && name.StartsWith(Prefix, StringComparison.Ordinal) && Spellings.ContainsKey(name);
+	{
+		if (name is null)
+		{
+			return false;
+		}
+
+		if (!name.StartsWith(Prefix, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		return _spellings.ContainsKey(name);
+	}
 
 	/// <summary>
 	/// True when the token declares a unary operator, which changes both the expected parameter
 	/// count (one) and the receiver arity used at call sites.
 	/// </summary>
-	public static bool IsUnary(string token) => UnaryTokens.Values.Contains(token, StringComparer.Ordinal);
+	public static bool IsUnary(string token)
+	{
+		return _unaryTokens.Values.Contains(token, StringComparer.Ordinal);
+	}
 
 	/// <summary>
 	/// The number of operands an operator declaration of this token takes.
 	/// </summary>
-	public static int OperandCount(string token) => IsUnary(token) ? 1 : 2;
+	public static int OperandCount(string token)
+	{
+		return IsUnary(token) ? 1 : 2;
+	}
 
 	/// <summary>
 	/// Human-readable rendering used by hover, signature help and completion, e.g. 'operator +'.
 	/// </summary>
-	public static string Display(string token) => TryGetSpelling(token) is { } spelling ? $"operator {spelling}" : token;
+	public static string Display(string token)
+	{
+		if (TryGetSpelling(token) is { } spelling)
+		{
+			return $"operator {spelling}";
+		}
+
+		return token;
+	}
 }

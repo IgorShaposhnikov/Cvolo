@@ -112,13 +112,13 @@ internal static class MirDelegatePlanValidator
 	internal static bool IsValidSafeInvokeDescriptor(MirCallableAbiDescriptor descriptor, HirSignature signature)
 	{
 		if (descriptor is not
-		{
-			Kind: MirCallableAbiKind.SafeUniformContext,
-			HasContextSlot: true,
-			ContextMayBeNull: true,
-			ContextType: null,
-			NativeAbi: null
-		})
+			{
+				Kind: MirCallableAbiKind.SafeUniformContext,
+				HasContextSlot: true,
+				ContextMayBeNull: true,
+				ContextType: null,
+				NativeAbi: null
+			})
 		{
 			return false;
 		}
@@ -134,11 +134,11 @@ internal static class MirDelegatePlanValidator
 		AbiSignatureIdentity abi)
 	{
 		if (descriptor is not
-		{
-			Kind: MirCallableAbiKind.NativePointer,
-			HasContextSlot: false,
-			NativeAbi: { } nativeAbi
-		})
+			{
+				Kind: MirCallableAbiKind.NativePointer,
+				HasContextSlot: false,
+				NativeAbi: { } nativeAbi
+			})
 		{
 			return false;
 		}

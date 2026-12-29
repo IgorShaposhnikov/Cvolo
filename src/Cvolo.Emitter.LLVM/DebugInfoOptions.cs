@@ -7,10 +7,14 @@ namespace Cvolo.Emitter.LLVM;
 /// </summary>
 public sealed record DebugInfoOptions
 {
-	/// <summary>Whether debug information should be emitted for this module.</summary>
+	/// <summary>
+	/// Whether debug information should be emitted for this module.
+	/// </summary>
 	public bool Enabled { get; init; }
 
-	/// <summary>Value recorded in the <c>DICompileUnit</c> producer field.</summary>
+	/// <summary>
+	/// Value recorded in the <c>DICompileUnit</c> producer field.
+	/// </summary>
 	public string Producer { get; init; } = "Cvolo";
 
 	/// <summary>

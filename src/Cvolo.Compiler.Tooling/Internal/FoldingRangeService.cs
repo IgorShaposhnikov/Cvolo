@@ -27,7 +27,9 @@ internal static class FoldingRangeService
 		var seen = new HashSet<TextSpan>();
 
 		if (snapshot.TryGetParsedUnit(document.Id, out var unit) && unit is not null)
+		{
 			AddSyntaxRegions(unit, source, text, ranges, seen);
+		}
 
 		AddCommentRegions(source, text, ranges, seen);
 
@@ -39,6 +41,25 @@ internal static class FoldingRangeService
 		];
 	}
 
+	/// <summary>
+	/// Walks a syntax subtree and adds every foldable region represented by its declarations and
+	/// statements.
+	/// </summary>
+	/// <param name="node">
+	/// The current syntax node being inspected.
+	/// </param>
+	/// <param name="source">
+	/// The document source text used for brace lookups.
+	/// </param>
+	/// <param name="text">
+	/// The captured source text used for line checks.
+	/// </param>
+	/// <param name="ranges">
+	/// The folding range accumulator.
+	/// </param>
+	/// <param name="seen">
+	/// The set of regions already added by syntax or comments.
+	/// </param>
 	private static void AddSyntaxRegions(SyntaxNode node, string source, SourceText text, List<ToolingFoldingRange> ranges, HashSet<TextSpan> seen)
 	{
 		AddRegion(node, source, text, ranges, seen);
@@ -46,10 +67,30 @@ internal static class FoldingRangeService
 		foreach (var child in node.GetChildren())
 		{
 			if (child is not null)
+			{
 				AddSyntaxRegions(child, source, text, ranges, seen);
+			}
 		}
 	}
 
+	/// <summary>
+	/// Adds the foldable region represented by one syntax node when its kind defines a body.
+	/// </summary>
+	/// <param name="node">
+	/// The syntax node to inspect.
+	/// </param>
+	/// <param name="source">
+	/// The document source text used for brace lookups.
+	/// </param>
+	/// <param name="text">
+	/// The captured source text used for line checks.
+	/// </param>
+	/// <param name="ranges">
+	/// The folding range accumulator.
+	/// </param>
+	/// <param name="seen">
+	/// The set of regions already added by syntax or comments.
+	/// </param>
 	private static void AddRegion(SyntaxNode node, string source, SourceText text, List<ToolingFoldingRange> ranges, HashSet<TextSpan> seen)
 	{
 		switch (node)
@@ -71,6 +112,7 @@ internal static class FoldingRangeService
 			case OperatorDeclarationSyntax:
 			case BlockStatementSyntax:
 				AddBracedRegion(node.Span, source, text, ranges, seen);
+
 				break;
 
 			// A switch has no single body block, so the region spans its first case through its last.
@@ -79,27 +121,33 @@ internal static class FoldingRangeService
 					var first = switchStatement.Cases[0].Span;
 					var last = switchStatement.Cases[^1].Span;
 					AddRegion(new TextSpan(first.Start, last.Start + last.Length - first.Start), source, text, ranges, seen);
+
 					break;
 				}
 
 			case WhileStatementSyntax whileStatement:
 				AddBracedRegion(whileStatement.Body.Span, source, text, ranges, seen);
+
 				break;
 
 			case ForStatementSyntax forStatement:
 				AddBracedRegion(forStatement.Body.Span, source, text, ranges, seen);
+
 				break;
 
 			case ForEachStatementSyntax forEachStatement:
 				AddBracedRegion(forEachStatement.Body.Span, source, text, ranges, seen);
+
 				break;
 
 			case UnsafeBlockStatementSyntax unsafeBlock:
 				AddBracedRegion(unsafeBlock.Body.Span, source, text, ranges, seen);
+
 				break;
 
 			case LabeledBlockStatementSyntax labeledBlock:
 				AddBracedRegion(labeledBlock.Body.Span, source, text, ranges, seen);
+
 				break;
 
 			// Each arm folds independently so a long catch or finally body is not dragged along with
@@ -108,10 +156,14 @@ internal static class FoldingRangeService
 				AddBracedRegion(tryStatement.Body.Span, source, text, ranges, seen);
 
 				foreach (var catchClause in tryStatement.CatchClauses)
+				{
 					AddBracedRegion(catchClause.Body.Span, source, text, ranges, seen);
+				}
 
 				if (tryStatement.FinallyBody is { } finallyBody)
+				{
 					AddBracedRegion(finallyBody.Span, source, text, ranges, seen);
+				}
 
 				break;
 		}
@@ -147,6 +199,28 @@ internal static class FoldingRangeService
 		AddRegion(new TextSpan(open + 1, close - open - 1), source, text, ranges, seen);
 	}
 
+	/// <summary>
+	/// Validates one candidate folding region and adds it when it spans multiple lines and has not
+	/// already been recorded.
+	/// </summary>
+	/// <param name="region">
+	/// The candidate region to validate.
+	/// </param>
+	/// <param name="source">
+	/// The document source text kept for recursive region extraction.
+	/// </param>
+	/// <param name="text">
+	/// The captured source text used for line checks.
+	/// </param>
+	/// <param name="ranges">
+	/// The folding range accumulator.
+	/// </param>
+	/// <param name="seen">
+	/// The set of regions already added by syntax or comments.
+	/// </param>
+	/// <param name="kind">
+	/// The folding kind assigned to the region.
+	/// </param>
 	private static void AddRegion(TextSpan region, string source, SourceText text, List<ToolingFoldingRange> ranges, HashSet<TextSpan> seen, ToolingFoldingKind kind = ToolingFoldingKind.None)
 	{
 		if (region.Length <= 0)
@@ -157,11 +231,16 @@ internal static class FoldingRangeService
 
 		// A single-line region cannot be folded, and the client would reject a range whose end line
 		// precedes its start line.
-		if (text.GetLinePosition(region.Start).Line == text.GetLinePosition(region.Start + region.Length).Line)
+		var startLine = text.GetLinePosition(region.Start).Line;
+		var endLine = text.GetLinePosition(region.Start + region.Length).Line;
+		if (startLine == endLine)
 			return;
 
-		if (seen.Add(region))
+		var isNewRegion = seen.Add(region);
+		if (isNewRegion)
+		{
 			ranges.Add(new ToolingFoldingRange(region, kind));
+		}
 	}
 
 	/// <summary>
@@ -184,6 +263,7 @@ internal static class FoldingRangeService
 				FlushRun(run, source, text, ranges, seen);
 				run.Clear();
 				AddRegion(new TextSpan(token.StartIndex, (token.StopIndex - token.StartIndex) + 1), source, text, ranges, seen, ToolingFoldingKind.Comment);
+
 				continue;
 			}
 
@@ -201,7 +281,9 @@ internal static class FoldingRangeService
 				for (var i = 0; i < between.Length && newlines <= 1; i++)
 				{
 					if (between[i] == '\n')
+					{
 						newlines++;
+					}
 				}
 
 				if (newlines > 1)
@@ -217,6 +299,25 @@ internal static class FoldingRangeService
 		FlushRun(run, source, text, ranges, seen);
 	}
 
+	/// <summary>
+	/// Adds a folding region for an accumulated run of adjacent line comments and clears its role
+	/// for the next run.
+	/// </summary>
+	/// <param name="run">
+	/// The accumulated comment run.
+	/// </param>
+	/// <param name="source">
+	/// The document source text used for brace lookups.
+	/// </param>
+	/// <param name="text">
+	/// The captured source text used for line checks.
+	/// </param>
+	/// <param name="ranges">
+	/// The folding range accumulator.
+	/// </param>
+	/// <param name="seen">
+	/// The set of regions already added by syntax or comments.
+	/// </param>
 	private static void FlushRun(List<IToken> run, string source, SourceText text, List<ToolingFoldingRange> ranges, HashSet<TextSpan> seen)
 	{
 		if (run.Count == 0)

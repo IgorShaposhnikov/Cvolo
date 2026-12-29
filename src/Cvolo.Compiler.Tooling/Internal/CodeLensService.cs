@@ -22,11 +22,41 @@ internal static class CodeLensService
 	/// </summary>
 	private const char Separator = ',';
 
+	/// <summary>
+	/// Computes the CodeLens entries for a document selected by its identifier.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing the document and navigation index.
+	/// </param>
+	/// <param name="document">
+	/// The document identifier to inspect.
+	/// </param>
+	/// <param name="options">
+	/// The enabled lens categories for this request.
+	/// </param>
+	/// <returns>
+	/// The computed CodeLens entries for the document.
+	/// </returns>
 	internal static IReadOnlyList<ToolingCodeLensInfo> GetCodeLenses(ProjectSnapshot snapshot, DocumentId document, ToolingCodeLensOptions options)
 	{
 		return GetCodeLenses(snapshot, snapshot.GetDocument(document), options);
 	}
 
+	/// <summary>
+	/// Computes the CodeLens entries for a document snapshot in one batched pass.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing analysis and layout data.
+	/// </param>
+	/// <param name="document">
+	/// The document snapshot to inspect.
+	/// </param>
+	/// <param name="options">
+	/// The enabled lens categories for this request.
+	/// </param>
+	/// <returns>
+	/// The computed CodeLens entries in source order.
+	/// </returns>
 	internal static IReadOnlyList<ToolingCodeLensInfo> GetCodeLenses(ProjectSnapshot snapshot, DocumentSnapshot document, ToolingCodeLensOptions options)
 	{
 		ArgumentNullException.ThrowIfNull(document);
@@ -40,9 +70,11 @@ internal static class CodeLensService
 		// just to count a dozen names drags in every generated identifier in the project.
 		IReadOnlyDictionary<SymbolId, int> referenceCounts = new Dictionary<SymbolId, int>();
 		var referenceCountsAvailable = false;
+
 		if (options.References && context is not null)
 		{
 			var targets = new List<OccurrenceIndex.ReferenceCountTarget>(symbols.Count);
+
 			foreach (var (symbol, _) in symbols)
 			{
 				if (!ShouldShowReferences(options, symbol.Kind, navigation.Declaration(symbol.SymbolId)))
@@ -111,14 +143,53 @@ internal static class CodeLensService
 			}
 		}
 
-		return [.. result.OrderBy(lens => lens.Range.Start).ThenBy(lens => lens.Kind)];
+		return
+		[
+			.. result
+				.OrderBy(lens => lens.Range.Start)
+				.ThenBy(lens => lens.Kind)
+		];
 	}
 
-	internal static TypeLayoutInspection? GetTypeLayoutAtPosition(ProjectSnapshot snapshot, DocumentSnapshot document, int position) =>
-		TypeLayoutView.At(snapshot, document, position);
+	/// <summary>
+	/// Resolves the compiler-computed type layout for the declaration at one source position.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing layout data.
+	/// </param>
+	/// <param name="document">
+	/// The document containing the requested position.
+	/// </param>
+	/// <param name="position">
+	/// The source position whose layout is requested.
+	/// </param>
+	/// <returns>
+	/// The layout inspection, or <see langword="null"/> when no layout is available.
+	/// </returns>
+	internal static TypeLayoutInspection? GetTypeLayoutAtPosition(ProjectSnapshot snapshot, DocumentSnapshot document, int position)
+	{
+		return TypeLayoutView.At(snapshot, document, position);
+	}
 
-	internal static TypeLayoutInspection? GetTypeLayoutBySubject(ProjectSnapshot snapshot, DocumentSnapshot document, string subject) =>
-		TypeLayoutView.BySubject(snapshot, document, subject);
+	/// <summary>
+	/// Resolves the compiler-computed type layout for a named type subject in a document.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot providing layout data.
+	/// </param>
+	/// <param name="document">
+	/// The document containing the subject declaration.
+	/// </param>
+	/// <param name="subject">
+	/// The type name whose layout is requested.
+	/// </param>
+	/// <returns>
+	/// The layout inspection, or <see langword="null"/> when no layout is available.
+	/// </returns>
+	internal static TypeLayoutInspection? GetTypeLayoutBySubject(ProjectSnapshot snapshot, DocumentSnapshot document, string subject)
+	{
+		return TypeLayoutView.BySubject(snapshot, document, subject);
+	}
 
 	/// <summary>
 	/// Produces the compiler-computed storage facts for one field, or false when the field has no
@@ -137,23 +208,39 @@ internal static class CodeLensService
 		out ToolingFieldLayoutInfo fieldLayout)
 	{
 		fieldLayout = null!;
-		if (context is null
-			|| owner is null
-			|| symbol.Kind is not ToolingSymbolKind.Field
-			|| navigation.Declaration(owner.SymbolId) is not (StructDeclarationSyntax or UnionDeclarationSyntax)
-			|| !TypeLayoutView.TryInspect(snapshot, navigation.Declaration(owner.SymbolId), context, out var layout))
+
+		if (context is null)
+		{
+			return false;
+		}
+
+		if (owner is null)
+		{
+			return false;
+		}
+
+		if (symbol.Kind is not ToolingSymbolKind.Field)
+		{
+			return false;
+		}
+
+		if (navigation.Declaration(owner.SymbolId) is not (StructDeclarationSyntax or UnionDeclarationSyntax))
+		{
+			return false;
+		}
+
+		if (!TypeLayoutView.TryInspect(snapshot, navigation.Declaration(owner.SymbolId), context, out var layout))
 		{
 			return false;
 		}
 
 		if (layout.Members.FirstOrDefault(member => string.Equals(member.Name, symbol.Name, StringComparison.Ordinal)) is not { } member)
+		{
 			return false;
+		}
 
-		var paddingBefore = layout.Padding.FirstOrDefault(region =>
-				region.Kind == ToolingPaddingKind.Internal
-				&& region.Offset + region.Size == member.Offset) is { } pad
-			? pad.Size
-			: 0L;
+		var padding = layout.Padding.FirstOrDefault(region => region.Kind == ToolingPaddingKind.Internal && region.Offset + region.Size == member.Offset);
+		var paddingBefore = padding is { } pad ? pad.Size : 0L;
 
 		fieldLayout = new ToolingFieldLayoutInfo(
 			layout.TypeDisplay,
@@ -202,23 +289,46 @@ internal static class CodeLensService
 		};
 	}
 
-	private static string LayoutTitle(TypeLayoutInspection layout) =>
-		$"size {layout.Size}B{Separator} align {layout.Alignment}B{Separator} padding {layout.PaddingSize}B";
+	/// <summary>
+	/// Formats the declaration size, alignment, and padding facts into one layout lens title.
+	/// </summary>
+	/// <param name="layout">
+	/// The layout inspection whose summary is formatted.
+	/// </param>
+	/// <returns>
+	/// The formatted layout lens title.
+	/// </returns>
+	private static string LayoutTitle(TypeLayoutInspection layout)
+	{
+		return $"size {layout.Size}B{Separator} align {layout.Alignment}B{Separator} padding {layout.PaddingSize}B";
+	}
 
 	/// <summary>
 	/// Where one field is stored. The offset comes first because that is the question a field layout
 	/// lens answers; the padding that precedes the field is appended so a gap in the offsets is
 	/// explained where it appears, and tail padding stays with the type summary.
 	/// </summary>
-	private static string FieldLayoutTitle(ToolingFieldLayoutInfo field) =>
-		$"offset {field.Offset}B{Separator} size {field.Size}B{Separator} align {field.Alignment}B"
-		+ (field.PaddingBefore > 0 ? $"{Separator} pad {field.PaddingBefore}B before" : string.Empty);
+	private static string FieldLayoutTitle(ToolingFieldLayoutInfo field)
+	{
+		return $"offset {field.Offset}B{Separator} size {field.Size}B{Separator} align {field.Alignment}B"
+			+ (field.PaddingBefore > 0 ? $"{Separator} pad {field.PaddingBefore}B before" : string.Empty);
+	}
 
+	/// <summary>
+	/// Formats one native linkage fact into a compact lens title.
+	/// </summary>
+	/// <param name="linkage">
+	/// The linkage fact to format.
+	/// </param>
+	/// <returns>
+	/// The formatted linkage lens title.
+	/// </returns>
 	private static string LinkageTitle(NativeLinkageInfo linkage)
 	{
 		var direction = linkage.Direction == NativeLinkageDirection.Import ? "import" : "export";
 		var convention = string.IsNullOrEmpty(linkage.CallingConvention) ? string.Empty : $"{linkage.CallingConvention} {Separator}";
 		var library = string.IsNullOrEmpty(linkage.Library) ? string.Empty : $"{linkage.Library} {Separator}";
+
 		return $"{direction} {convention}{library}{linkage.ExternalName}";
 	}
 
@@ -229,6 +339,7 @@ internal static class CodeLensService
 	private static bool TryLinkage(NavigationIndex navigation, DocumentSymbolInfo symbol, out NativeLinkageInfo linkage)
 	{
 		linkage = null!;
+
 		if (navigation.NativeInteropFor(symbol.SymbolId) is not { } interop)
 			return false;
 

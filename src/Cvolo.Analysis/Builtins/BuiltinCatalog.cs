@@ -476,7 +476,7 @@ public static class BuiltinCatalog
 		_extensionEntries.ToDictionary(extensionEntry => extensionEntry.Signature);
 
 	// Indexes extension methods by builtin identifier for direct lookup.
-	private static readonly Dictionary<BuiltinId, BuiltinExtensionEntry> _extensionsById = 		_extensionEntries.ToDictionary(extensionEntry => extensionEntry.Id);
+	private static readonly Dictionary<BuiltinId, BuiltinExtensionEntry> _extensionsById = _extensionEntries.ToDictionary(extensionEntry => extensionEntry.Id);
 
 	/// <summary>
 	/// Creates a builtin extension entry for a compiler-lowered Formatter.Write overload.

@@ -3,29 +3,85 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Compiler.Tooling.Internal;
 
 /// <summary>
-/// A lazily-computed value that reports how consumers discovered it (§19.1.7 lazy lifecycle):
+/// A lazily-computed value that reports how consumers discovered it (Â§19.1.7 lazy lifecycle):
 /// which consumer started the computation, which consumers blocked on the in-flight one,
 /// which consumers reused the completed value, and which consumers re-observed a cached
-/// failure. The computation itself keeps <see cref="Lazy{T}"/> semantics exactly — execution
-/// and publication by a single winner, cached exceptions — observability never changes
+/// failure. The computation itself keeps <see cref="Lazy{T}"/> semantics exactly â€” execution
+/// and publication by a single winner, cached exceptions â€” observability never changes
 /// semantics. Disabled recording does not emit events or allocate diagnostic payloads.
 /// A first access while disabled still tracks the computation state so a later transition
-/// to detailed recording cannot invent a new computation (§56, OBS-AUD-002).
+/// to detailed recording cannot invent a new computation (Â§56, OBS-AUD-002).
 /// </summary>
 internal sealed class ObservedLazy<T>
 {
+	/// <summary>
+	/// The state value for a lazy computation that has not started.
+	/// </summary>
 	private const int StateEmpty = 0;
+
+	/// <summary>
+	/// The state value for a lazy computation currently owned by one winner.
+	/// </summary>
 	private const int StateComputing = 1;
+
+	/// <summary>
+	/// The state value for a lazy computation that completed successfully.
+	/// </summary>
 	private const int StateCompleted = 2;
+
+	/// <summary>
+	/// The state value for a lazy computation that cached a failure.
+	/// </summary>
 	private const int StateFaulted = 3;
 
+	/// <summary>
+	/// The underlying lazy value preserving runtime lazy semantics.
+	/// </summary>
 	private readonly Lazy<T> _inner;
+
+	/// <summary>
+	/// The guarded observer that receives lazy lifecycle events.
+	/// </summary>
 	private readonly ICompilerObserver _observer;
+
+	/// <summary>
+	/// The domain kind identifying this lazy computation.
+	/// </summary>
 	private readonly string _kind;
+
+	/// <summary>
+	/// The optional fallback snapshot identifier used when no owning snapshot is present.
+	/// </summary>
 	private readonly string? _snapshotId;
+
+	/// <summary>
+	/// The optional snapshot that owns this lazy value and supplies its current identity.
+	/// </summary>
 	private readonly ProjectSnapshot? _owningSnapshot;
+
+	/// <summary>
+	/// The observed computation state shared across consumers and mode transitions.
+	/// </summary>
 	private int _state;
 
+	/// <summary>
+	/// Wraps a lazy factory with observer reporting while preserving the underlying lazy semantics.
+	/// </summary>
+	/// <param name="factory">
+	/// The factory invoked once to produce the value.
+	/// </param>
+	/// <param name="observer">
+	/// The observer that receives lazy lifecycle events.
+	/// </param>
+	/// <param name="kind">
+	/// The domain kind identifying the lazy computation.
+	/// </param>
+	/// <param name="snapshotId">
+	/// An optional snapshot identifier used when no owning snapshot is available.
+	/// </param>
+	/// <param name="owningSnapshot">
+	/// The optional snapshot that owns this lazy value and supplies its latest identity.
+	/// </param>
 	public ObservedLazy(
 		Func<T> factory,
 		ICompilerObserver observer,
@@ -34,6 +90,7 @@ internal sealed class ObservedLazy<T>
 		ProjectSnapshot? owningSnapshot = null)
 	{
 		ArgumentNullException.ThrowIfNull(factory);
+
 		_inner = new Lazy<T>(factory, LazyThreadSafetyMode.ExecutionAndPublication);
 		_observer = observer.Safe();
 		_kind = kind;
@@ -55,26 +112,32 @@ internal sealed class ObservedLazy<T>
 			}
 
 			var observed = Volatile.Read(ref _state);
-			if (observed == StateEmpty &&
-				Interlocked.CompareExchange(ref _state, StateComputing, StateEmpty) == StateEmpty)
+			if (observed == StateEmpty)
 			{
-				Emit("lazy.started_by_consumer", outcome: "started");
-				try
+				var priorState = Interlocked.CompareExchange(ref _state, StateComputing, StateEmpty);
+				if (priorState == StateEmpty)
 				{
-					var value = _inner.Value;
-					Volatile.Write(ref _state, StateCompleted);
-					return value;
-				}
-				catch
-				{
-					Volatile.Write(ref _state, StateFaulted);
-					throw;
+					Emit("lazy.started_by_consumer", outcome: "started");
+
+					try
+					{
+						var value = _inner.Value;
+						Volatile.Write(ref _state, StateCompleted);
+
+						return value;
+					}
+					catch
+					{
+						Volatile.Write(ref _state, StateFaulted);
+
+						throw;
+					}
 				}
 			}
 
 			// Loser of the CAS, or a later consumer. Classification is by observed state:
-			// Computing → blocked on someone else's in-flight computation; Completed/Faulted
-			// → reuse of a cached outcome. Never guesses, never changes computation (§59.2).
+			// Computing â†’ blocked on someone else's in-flight computation; Completed/Faulted
+			// â†’ reuse of a cached outcome. Never guesses, never changes computation (Â§59.2).
 			Emit(
 				observed switch
 				{
@@ -83,6 +146,7 @@ internal sealed class ObservedLazy<T>
 					_ => "lazy.waited_for_existing",
 				},
 				outcome: observed == StateFaulted ? "faulted" : null);
+
 			return _inner.Value;
 		}
 	}
@@ -106,10 +170,12 @@ internal sealed class ObservedLazy<T>
 		try
 		{
 			var value = _inner.Value;
+
 			if (observed != StateCompleted)
 			{
 				Volatile.Write(ref _state, StateCompleted);
 			}
+
 			return value;
 		}
 		catch
@@ -118,14 +184,24 @@ internal sealed class ObservedLazy<T>
 			{
 				Volatile.Write(ref _state, StateFaulted);
 			}
+
 			throw;
 		}
 	}
 
+	/// <summary>
+	/// Emits a lazy lifecycle event with the resolved snapshot-scoped operation identity.
+	/// </summary>
+	/// <param name="eventCode">
+	/// The lifecycle event code to emit.
+	/// </param>
+	/// <param name="outcome">
+	/// The optional operation outcome reported with the event.
+	/// </param>
 	private void Emit(string eventCode, string? outcome)
 	{
 		// Catalog requires operationId on lazy.started_by_consumer; the id names the
-		// (snapshot, kind) computation — a real identity, not a fabricated correlation.
+		// (snapshot, kind) computation â€” a real identity, not a fabricated correlation.
 		// A snapshot can be created with recording off and acquire an identity later.
 		// Resolve at emission time so every lazy within it uses that same identity.
 		// Passing the owning snapshot adds no allocations while the recorder is off.

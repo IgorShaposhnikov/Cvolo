@@ -29,11 +29,19 @@ public sealed class OperatorDeclarationSyntax(
 	TextSpan? operatorSpan = null,
 	TextSpan? returnTypeSpan = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of an operator declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.OperatorDeclaration;
 
+	/// <summary>
+	/// The declared operator return type as written in source.
+	/// </summary>
 	public string ReturnType { get; } = returnType;
 
-	/// <summary>The declared operator as written in source, e.g. '+', '==', '&lt;&lt;'.</summary>
+	/// <summary>
+	/// The declared operator as written in source, e.g. '+', '==', '&lt;&lt;'.
+	/// </summary>
 	public string Operator { get; } = operatorSpelling;
 
 	/// <summary>
@@ -42,25 +50,57 @@ public sealed class OperatorDeclarationSyntax(
 	/// </summary>
 	public string OperatorToken { get; } = operatorToken;
 
-	/// <summary>True for prefix-position operators ('+', '-', '!', '~'), which take one operand.</summary>
+	/// <summary>
+	/// True for prefix-position operators ('+', '-', '!', '~'), which take one operand.
+	/// </summary>
 	public bool IsUnary { get; } = isUnary;
 
+	/// <summary>
+	/// The operator parameters in declaration order.
+	/// </summary>
 	public IReadOnlyList<ParameterSyntax> Parameters { get; } = parameters;
+
+	/// <summary>
+	/// The optional operator body block.
+	/// </summary>
 	public BlockStatementSyntax? Body { get; } = body;
+
+	/// <summary>
+	/// True when the operator declaration carries a body.
+	/// </summary>
 	public bool HasBody => Body is not null;
+
+	/// <summary>
+	/// Attributes applied to the operator declaration.
+	/// </summary>
 	public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes ?? [];
 
-	/// <summary>Baseline visibility inherited from the enclosing extension block; null means unspecified.</summary>
+	/// <summary>
+	/// Baseline visibility inherited from the enclosing extension block; null means unspecified.
+	/// </summary>
 	public Visibility Visibility { get; } = visibility ?? Visibility.Internal;
+
+	/// <summary>
+	/// The visibility explicitly written in source, or null when inherited.
+	/// </summary>
 	public Visibility? SyntacticVisibility { get; } = visibility;
 
-	/// <summary>Span of just the operator token, for diagnostics and navigation that target the operator.</summary>
+	/// <summary>
+	/// Span of just the operator token, for diagnostics and navigation that target the operator.
+	/// </summary>
 	public TextSpan OperatorSpan { get; } = operatorSpan ?? span;
 
-	/// <summary>Span of just the operator token; the operator is this declaration's name.</summary>
-	public TextSpan NameSpan => OperatorSpan;
+	/// <summary>
+	/// Span of just the operator token; the operator is this declaration's name.
+	/// </summary>
+	public TextSpan NameSpan
+	{
+		get => OperatorSpan;
+	}
 
-	/// <summary>Span of just the return-type clause, for diagnostics that should highlight the type.</summary>
+	/// <summary>
+	/// Span of just the return-type clause, for diagnostics that should highlight the type.
+	/// </summary>
 	public TextSpan ReturnTypeSpan { get; } = returnTypeSpan ?? span;
 
 	/// <summary>
@@ -68,14 +108,26 @@ public sealed class OperatorDeclarationSyntax(
 	/// </summary>
 	public FunctionBindingKind BindingKind => FunctionBindingKind.Associated;
 
-	/// <inheritdoc />
+	/// <summary>
+	/// True because every operator declaration is an associated callable.
+	/// </summary>
 	public bool IsAssociated => true;
 
-	/// <summary>The registration name: the mangled operator token.</summary>
-	public string Name => OperatorToken;
+	/// <summary>
+	/// The registration name: the mangled operator token.
+	/// </summary>
+	public string Name
+	{
+		get => OperatorToken;
+	}
 
-	/// <summary>Human-readable form used by tooling, e.g. 'operator +'.</summary>
-	public string DisplayName => OperatorTokens.Display(OperatorToken);
+	/// <summary>
+	/// Human-readable form used by tooling, e.g. 'operator +'.
+	/// </summary>
+	public string DisplayName
+	{
+		get => OperatorTokens.Display(OperatorToken);
+	}
 
 	/// <summary>
 	/// True when parsing already rejected this declaration (for example an instance receiver in the
@@ -84,12 +136,20 @@ public sealed class OperatorDeclarationSyntax(
 	/// </summary>
 	public bool HasSyntaxError { get; init; }
 
+	/// <summary>
+	/// Returns the operator parameters and optional body as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
-		foreach (var p in Parameters)
-			yield return p;
+		foreach (var parameter in Parameters)
+		{
+			yield return parameter;
+		}
+
 		if (Body is not null)
+		{
 			yield return Body;
+		}
 	}
 
 	/// <summary>
@@ -98,7 +158,8 @@ public sealed class OperatorDeclarationSyntax(
 	/// The body reference is shared, keeping diagnostic spans accurate.
 	/// </summary>
 	public FunctionDeclarationSyntax ToFunctionDeclaration()
-		=> new(
+	{
+		return new FunctionDeclarationSyntax(
 			Span,
 			ReturnType,
 			OperatorToken,
@@ -110,4 +171,5 @@ public sealed class OperatorDeclarationSyntax(
 			nameSpan: OperatorSpan,
 			returnTypeSpan: ReturnTypeSpan,
 			bindingKind: FunctionBindingKind.Associated);
+	}
 }

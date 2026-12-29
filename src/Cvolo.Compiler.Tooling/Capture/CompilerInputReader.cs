@@ -29,13 +29,28 @@ public sealed class FileSystemCompilerInputReader : ICompilerInputReader
 	/// </summary>
 	public static readonly FileSystemCompilerInputReader Instance = new();
 
+	/// <summary>
+	/// Prevents external construction so callers use <see cref="Instance"/>.
+	/// </summary>
 	private FileSystemCompilerInputReader()
 	{
 	}
 
-	public string ReadAllText(string absolutePath) => File.ReadAllText(absolutePath);
+	/// <summary>
+	/// Reads the full text of <paramref name="absolutePath"/> from the local file system.
+	/// </summary>
+	public string ReadAllText(string absolutePath)
+	{
+		return File.ReadAllText(absolutePath);
+	}
 
-	public bool FileExists(string absolutePath) => File.Exists(absolutePath);
+	/// <summary>
+	/// Checks whether a file exists at <paramref name="absolutePath"/>.
+	/// </summary>
+	public bool FileExists(string absolutePath)
+	{
+		return File.Exists(absolutePath);
+	}
 }
 
 /// <summary>
@@ -55,25 +70,40 @@ public sealed class RecordingCompilerInputReader(ICompilerInputReader inner) : I
 		get
 		{
 			lock (_gate)
+			{
 				return [.. _reads];
+			}
 		}
 	}
 
+	/// <summary>
+	/// Reads the full text through the wrapped reader after recording the access.
+	/// </summary>
 	public string ReadAllText(string absolutePath)
 	{
 		Record(absolutePath);
+
 		return inner.ReadAllText(absolutePath);
 	}
 
+	/// <summary>
+	/// Checks file existence through the wrapped reader after recording the access.
+	/// </summary>
 	public bool FileExists(string absolutePath)
 	{
 		Record(absolutePath);
+
 		return inner.FileExists(absolutePath);
 	}
 
+	/// <summary>
+	/// Records one accessed path under the gate so concurrent readers keep a consistent read set.
+	/// </summary>
 	private void Record(string path)
 	{
 		lock (_gate)
+		{
 			_reads.Add(path);
+		}
 	}
 }

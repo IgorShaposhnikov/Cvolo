@@ -3,11 +3,21 @@ using Cvolo.Drivers;
 
 namespace Cvolo.Commands;
 
+/// <summary>
+/// Configures the <c>check</c> command that runs parsing and binder-level semantic validation.
+/// </summary>
 internal sealed class CheckCommand : Command
 {
+	/// <summary>
+	/// Compiler driver used to run the check-only compilation path.
+	/// </summary>
 	private readonly ICompilerDriver _compilerDriver;
 
-	public CheckCommand(ICompilerDriver compilerDriver) : base("check", "Runs syntactic parsing and binder-level semantic validations without compiling.")
+	/// <summary>
+	/// Creates the check command and registers its argument, options, and action.
+	/// </summary>
+	public CheckCommand(ICompilerDriver compilerDriver)
+		: base("check", "Runs syntactic parsing and binder-level semantic validations without compiling.")
 	{
 		_compilerDriver = compilerDriver;
 
@@ -34,7 +44,12 @@ internal sealed class CheckCommand : Command
 		Add(defaultAllocatorOption);
 		Add(panicHandlerOption);
 
-		SetAction(parseResult =>
+		SetAction(ExecuteCheckCommand);
+
+		// <summary>
+		// Isolates the command action from option registration and forwards parsed values to the driver.
+		// </summary>
+		int ExecuteCheckCommand(ParseResult parseResult)
 		{
 			var formatVal = parseResult.GetValue(formatOption) ?? "text";
 
@@ -48,7 +63,24 @@ internal sealed class CheckCommand : Command
 			var defaultAllocatorVal = parseResult.GetValue(defaultAllocatorOption);
 			var panicHandlerVal = parseResult.GetValue(panicHandlerOption);
 			var verifiedVal = false;
-			return _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, format: formatVal, freestanding: freestandingVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal, defaultAllocator: defaultAllocatorVal, panicHandler: panicHandlerVal);
-		});
+
+			return _compilerDriver.Compile(
+				path,
+				llvmOnly: false,
+				isShared: false,
+				emitIr: false,
+				optLevel: "O0",
+				checkOnly: true,
+				legacyVisibility: legacyVisibilityVal,
+				strictOption: strictOptionVal,
+				format: formatVal,
+				freestanding: freestandingVal,
+				requireVerifiedModule: verifiedVal,
+				emitHir: emitHirVal,
+				emitMir: emitMirVal,
+				emitCfg: emitCfgVal,
+				defaultAllocator: defaultAllocatorVal,
+				panicHandler: panicHandlerVal);
+		}
 	}
 }

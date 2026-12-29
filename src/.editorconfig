@@ -90,7 +90,16 @@ dotnet_naming_rule.public_fields_must_be_pascal_case.style = pascal_case_style
 dotnet_naming_symbols.public_field_symbols.applicable_kinds = field
 dotnet_naming_symbols.public_field_symbols.applicable_accessibilities = public, protected, internal, friend
 
-# 6. Primary Constructor Parameters must be camelCase (e.g., privateField)
+# 6. Constants must be PascalCase (e.g., MaxRetries)
+dotnet_naming_rule.constants_must_be_pascal_case.severity = warning
+dotnet_naming_rule.constants_must_be_pascal_case.symbols = const_field_symbols
+dotnet_naming_rule.constants_must_be_pascal_case.style = pascal_case_style
+
+dotnet_naming_symbols.const_field_symbols.applicable_kinds = field
+dotnet_naming_symbols.const_field_symbols.applicable_accessibilities = *
+dotnet_naming_symbols.const_field_symbols.required_modifiers = const
+
+# 7. Primary Constructor Parameters must be camelCase (e.g., privateField)
 # Note: In C#, primary constructor parameters function as private fields but are governed by parameter rules.
 dotnet_naming_rule.primary_ctor_parameters_must_be_camel_case.severity = warning
 dotnet_naming_rule.primary_ctor_parameters_must_be_camel_case.symbols = parameter_symbols
@@ -99,7 +108,7 @@ dotnet_naming_rule.primary_ctor_parameters_must_be_camel_case.style = camel_case
 dotnet_naming_symbols.parameter_symbols.applicable_kinds = parameter
 dotnet_naming_style.camel_case_style.capitalization = camel_case
 
-# 7. Standard Private Fields must start with an underscore (e.g., _privateField)
+# 8. Standard Private Fields must start with an underscore (e.g., _privateField)
 dotnet_naming_rule.private_fields_must_have_underscore.severity = warning
 dotnet_naming_rule.private_fields_must_have_underscore.symbols = private_field_symbols
 dotnet_naming_rule.private_fields_must_have_underscore.style = prefix_underscore

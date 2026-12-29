@@ -675,12 +675,12 @@ internal static class ConstantExpressionEvaluator
 		bool requirePublishedBinaryBindings = false)
 	{
 		// Maximum nesting depth admitted by the bounded evaluator.
-		private const int _maxDepth = 256;
+		private const int MaxDepth = 256;
 
 		// Maximum number of nodes admitted during one request-local evaluation.
-		private const int _maxNodes = 16384;
+		private const int MaxNodes = 16384;
 
-		private int _remaining = _maxNodes;
+		private int _remaining = MaxNodes;
 
 		/// <summary>
 		/// Gets the cancellation token checked by each budget operation.
@@ -713,7 +713,7 @@ internal static class ConstantExpressionEvaluator
 		{
 			Cancellation.ThrowIfCancellationRequested();
 
-			return depth <= _maxDepth && _remaining-- > 0;
+			return depth <= MaxDepth && _remaining-- > 0;
 		}
 	}
 

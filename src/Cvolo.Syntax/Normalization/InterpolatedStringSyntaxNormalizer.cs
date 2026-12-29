@@ -23,26 +23,65 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		if (node is InterpolatedStringExpressionSyntax interpolated && interpolated.Segments.Count == 0)
 		{
 			PopulateSegments(interpolated);
+
 			return interpolated;
 		}
 
-		if (node is ExpressionStatementSyntax statement
-			&& statement.Expression is CallExpressionSyntax call
-			&& IsConsoleTarget(call.FunctionName)
-			&& call.Arguments.Count == 1
-			&& call.Arguments[0] is InterpolatedStringExpressionSyntax argument)
+		var consoleCall = ResolveConsoleInterpolationCall(node);
+		if (consoleCall is { } target)
 		{
-			return SplitConsoleCall(call, argument);
+			return SplitConsoleCall(target.Call, target.Argument);
 		}
 
 		return base.Rewrite(node);
 	}
 
+	/// <summary>
+	/// Checks whether a call target names one of the recognized console write methods.
+	/// </summary>
 	private static bool IsConsoleTarget(string name)
 	{
 		return name is "Console.WriteLine" or "Console.Write" or "System.Console.WriteLine" or "System.Console.Write";
 	}
 
+	/// <summary>
+	/// Resolves the console call shape whose single argument is an interpolated string.
+	/// Isolating the shape check keeps the rewriter entry free of a multiline pattern chain.
+	/// </summary>
+	private static (CallExpressionSyntax Call, InterpolatedStringExpressionSyntax Argument)? ResolveConsoleInterpolationCall(SyntaxNode node)
+	{
+		if (node is not ExpressionStatementSyntax statement)
+		{
+			return null;
+		}
+
+		if (statement.Expression is not CallExpressionSyntax call)
+		{
+			return null;
+		}
+
+		if (!IsConsoleTarget(call.FunctionName))
+		{
+			return null;
+		}
+
+		if (call.Arguments.Count != 1)
+		{
+			return null;
+		}
+
+		if (call.Arguments[0] is not InterpolatedStringExpressionSyntax argument)
+		{
+			return null;
+		}
+
+		return (call, argument);
+	}
+
+	/// <summary>
+	/// Parses every segment of an interpolated string and stores the parsed
+	/// expressions on the node so later passes can bind interpolation holes.
+	/// </summary>
 	private void PopulateSegments(InterpolatedStringExpressionSyntax interpolated)
 	{
 		foreach (var (text, isExpression, offset) in ParseInterpolatedString(interpolated.RawText))
@@ -52,6 +91,10 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		}
 	}
 
+	/// <summary>
+	/// Splits a console interpolation call into one ordered syntactic call per
+	/// segment, using the write target for all but the final WriteLine segment.
+	/// </summary>
 	private SyntaxNode SplitConsoleCall(CallExpressionSyntax originalCall, InterpolatedStringExpressionSyntax interpolated)
 	{
 		if (interpolated.Segments.Count == 0)
@@ -64,6 +107,7 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		var writeLine = originalCall.FunctionName.EndsWith("WriteLine", StringComparison.Ordinal);
 		var writeTarget = originalCall.FunctionName.Replace("WriteLine", "Write", StringComparison.Ordinal);
 		var writeLineTarget = originalCall.FunctionName;
+
 		for (var index = 0; index < segments.Count; index++)
 		{
 			var segment = segments[index];
@@ -81,6 +125,10 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		};
 	}
 
+	/// <summary>
+	/// Splits raw interpolated string text into text and expression segments
+	/// while tracking each segment's source offset.
+	/// </summary>
 	private static List<(string Text, bool IsExpression, int Offset)> ParseInterpolatedString(string raw)
 	{
 		var isRaw = raw.StartsWith("@$\"", StringComparison.Ordinal) || raw.StartsWith("$@\"", StringComparison.Ordinal);
@@ -89,6 +137,7 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		var segments = new List<(string Text, bool IsExpression, int Offset)>();
 		var index = 0;
 		var start = 0;
+
 		while (index < content.Length)
 		{
 			if (content[index] == '{')
@@ -96,6 +145,7 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 				if (index + 1 < content.Length && content[index + 1] == '{')
 				{
 					index += 2;
+
 					continue;
 				}
 
@@ -107,6 +157,7 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 				var depth = 1;
 				var expressionStart = index + 1;
 				index++;
+
 				while (index < content.Length && depth > 0)
 				{
 					if (content[index] == '{')
@@ -130,6 +181,7 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 				if (index + 1 < content.Length && content[index + 1] == '}')
 				{
 					index += 2;
+
 					continue;
 				}
 
@@ -149,11 +201,18 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		return segments;
 	}
 
+	/// <summary>
+	/// Unescapes doubled quotes in raw interpolated string text.
+	/// </summary>
 	private static string NormalizeText(string text, bool isRaw)
 	{
 		return isRaw ? text.Replace("\"\"", "\"", StringComparison.Ordinal) : text;
 	}
 
+	/// <summary>
+	/// Parses one interpolation hole as an expression while preserving its
+	/// absolute source offsets in the original compilation unit.
+	/// </summary>
 	private ExpressionSyntax ParseExpressionSegment(string source, int sourceStart)
 	{
 		const string wrapper = "int f(){";
@@ -164,14 +223,36 @@ public sealed class InterpolatedStringSyntaxNormalizer(ISyntaxParser parser) : A
 		if (unit == null)
 		{
 			var details = string.Join("; ", parser.Diagnostics.Diagnostics.Select(diagnostic => diagnostic.Message));
-			throw new InvalidOperationException($"Invalid expression in interpolated string: '{{{source}}}'. {details}");
+			var message = $"Invalid expression in interpolated string: '{{{source}}}'. {details}";
+
+			throw new InvalidOperationException(message);
 		}
 
-		if (unit.Members.Count == 0 || unit.Members[0] is not FunctionDeclarationSyntax function
-			|| function.Body?.Statements.Count is not > 0
-			|| function.Body.Statements[0] is not ExpressionStatementSyntax expression)
+		var segmentMessage = $"Invalid expression in interpolated string: '{{{source}}}'.";
+
+		if (unit.Members.Count == 0)
 		{
-			throw new InvalidOperationException($"Invalid expression in interpolated string: '{{{source}}}'.");
+			throw new InvalidOperationException(segmentMessage);
+		}
+
+		if (unit.Members[0] is not FunctionDeclarationSyntax function)
+		{
+			throw new InvalidOperationException(segmentMessage);
+		}
+
+		if (function.Body is null)
+		{
+			throw new InvalidOperationException(segmentMessage);
+		}
+
+		if (function.Body.Statements.Count == 0)
+		{
+			throw new InvalidOperationException(segmentMessage);
+		}
+
+		if (function.Body.Statements[0] is not ExpressionStatementSyntax expression)
+		{
+			throw new InvalidOperationException(segmentMessage);
 		}
 
 		return (ExpressionSyntax)Rewrite(expression.Expression);

@@ -21,10 +21,24 @@ namespace Cvolo.Core.AST.Expressions;
 /// </remarks>
 public sealed class CoalesceExpressionSyntax(TextSpan span, ExpressionSyntax left, ExpressionSyntax right) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of a coalescing expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.CoalesceExpression;
+
+	/// <summary>
+	/// The left Option operand.
+	/// </summary>
 	public ExpressionSyntax Left { get; } = left;
+
+	/// <summary>
+	/// The fallback expression evaluated when the left operand is None.
+	/// </summary>
 	public ExpressionSyntax Right { get; } = right;
 
+	/// <summary>
+	/// Returns the left and right operands as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield return Left;

@@ -3,6 +3,9 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Statements;
 
+/// <summary>
+/// A foreach iteration statement with its binding kind, collection, and loop body.
+/// </summary>
 public sealed class ForEachStatementSyntax(
 	TextSpan span,
 	ForEachVariableKind bindingKind,
@@ -12,16 +15,41 @@ public sealed class ForEachStatementSyntax(
 	BlockStatementSyntax body,
 	string? label = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a foreach statement.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.ForEachStatement;
 
+	/// <summary>
+	/// The binding kind of the iteration variable.
+	/// </summary>
 	public ForEachVariableKind BindingKind { get; } = bindingKind;
+
+	/// <summary>
+	/// The explicit item type written in source, or null when inferred.
+	/// </summary>
 	public string? ExplicitItemType { get; } = explicitItemType;
+
+	/// <summary>
+	/// The declared iteration variable name.
+	/// </summary>
 	public string ItemName { get; } = itemName;
+
+	/// <summary>
+	/// The collection expression being enumerated.
+	/// </summary>
 	public ExpressionSyntax Collection { get; } = collection;
+
+	/// <summary>
+	/// The executable loop body.
+	/// </summary>
 	public BlockStatementSyntax Body { get; } = body;
+
+	/// <summary>
+	/// The optional loop label.
+	/// </summary>
 	public string? Label { get; } = label;
 
-	// Populated by the binder (ValidationPass) for emitter consumption.
 	/// <summary>
 	/// The value-level item type (the element type for arrays/slices; the
 	/// unwrapped <c>T</c> of <c>Current</c> for enumerators).
@@ -53,9 +81,24 @@ public sealed class ForEachStatementSyntax(
 	/// </summary>
 	public bool CurrentReturnsReference { get; set; }
 
+	/// <summary>
+	/// The resolved enumerator acquisition function name.
+	/// </summary>
 	public string? GetEnumeratorFunctionName { get; set; }
+
+	/// <summary>
+	/// The resolved enumerator advance function name.
+	/// </summary>
 	public string? MoveNextFunctionName { get; set; }
+
+	/// <summary>
+	/// The resolved current-element accessor function name.
+	/// </summary>
 	public string? CurrentFunctionName { get; set; }
+
+	/// <summary>
+	/// The resolved enumerator type name.
+	/// </summary>
 	public string? EnumeratorTypeName { get; set; }
 
 	/// <summary>
@@ -64,6 +107,9 @@ public sealed class ForEachStatementSyntax(
 	/// </summary>
 	public ForEachStatementSyntax? ExecutionOrigin { get; init; }
 
+	/// <summary>
+	/// Returns the collection and loop body as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield return Collection;

@@ -11,50 +11,88 @@ namespace Cvolo.Core.Packages;
 [StructLayout(LayoutKind.Explicit, Size = 80, Pack = 1)]
 public unsafe struct CvlArchiveHeader
 {
-	/// <summary>Must be exactly 'C', 'V', 'L', 'I', 'B', '\0'.</summary>
+	/// <summary>
+	/// Must be exactly 'C', 'V', 'L', 'I', 'B', '\0'.
+	/// </summary>
 	[FieldOffset(0)]
 	public fixed byte Magic[6];
 
-	/// <summary>Version of the Cvolo compiler toolchain that packed this archive.</summary>
+	/// <summary>
+	/// Version of the Cvolo compiler toolchain that packed this archive.
+	/// </summary>
 	[FieldOffset(6)]
 	public ushort CompilerToolchainVersion;
 
-	/// <summary>Intended LLVM backend version (e.g. 210 → LLVM v21.0).</summary>
+	/// <summary>
+	/// Intended LLVM backend version (e.g. 210 → LLVM v21.0).
+	/// </summary>
 	[FieldOffset(8)]
 	public ushort IntendedLlvmBackendVersion;
 
-	/// <summary>MUST be strictly zero.</summary>
+	/// <summary>
+	/// MUST be strictly zero.
+	/// </summary>
 	[FieldOffset(10)]
 	public fixed byte Reserved[6];
 
-	/// <summary>Page-aligned absolute byte offset to the Merkle index table.</summary>
+	/// <summary>
+	/// Page-aligned absolute byte offset to the Merkle index table.
+	/// </summary>
 	[FieldOffset(16)]
 	public ulong MerkleIndexTableOffset;
 
-	/// <summary>Page-aligned absolute byte offset to the 96-byte Ed25519 signature block.</summary>
+	/// <summary>
+	/// Page-aligned absolute byte offset to the 96-byte Ed25519 signature block.
+	/// </summary>
 	[FieldOffset(24)]
 	public ulong SignatureOffset;
 
-	/// <summary>BLAKE3-256 Merkle root hash, occupying exactly 0x20..0x3F.</summary>
+	/// <summary>
+	/// BLAKE3-256 Merkle root hash, occupying exactly 0x20..0x3F.
+	/// </summary>
 	[FieldOffset(32)]
 	public fixed byte MerkleRootHash[32];
 
-	/// <summary>Number of physical sectors present (max 64).</summary>
+	/// <summary>
+	/// Number of physical sectors present (max 64).
+	/// </summary>
 	[FieldOffset(64)]
 	public ulong SectorCount;
 
-	/// <summary>Total container size, matching physical file length exactly.</summary>
+	/// <summary>
+	/// Total container size, matching physical file length exactly.
+	/// </summary>
 	[FieldOffset(72)]
 	public ulong FileSize;
 
-	/// <summary>The expected 6-byte magic identifier.</summary>
-	public static ReadOnlySpan<byte> ExpectedMagic => "CVLIB\0"u8;
+	/// <summary>
+	/// The expected 6-byte magic identifier for a .cvlib container.
+	/// </summary>
+	public static ReadOnlySpan<byte> ExpectedMagic
+	{
+		get => "CVLIB\0"u8;
+	}
 
-	/// <summary>Reads the header from a span using strict little-endian encoding.</summary>
+	/// <summary>
+	/// Reads the header from a span using strict little-endian encoding.
+	/// </summary>
+	/// <param name="span">
+	/// A span of at least 80 bytes containing the serialized header.
+	/// </param>
+	/// <returns>
+	/// The decoded archive header.
+	/// </returns>
+	/// <exception cref="ArgumentException">
+	/// <paramref name="span"/> is shorter than 80 bytes.
+	/// </exception>
 	public static CvlArchiveHeader ReadFrom(ReadOnlySpan<byte> span)
 	{
 		if (span.Length < 80)
-			throw new ArgumentException("Span is too small to contain a CvlArchiveHeader.", nameof(span));
+		{
+			var message = "Span is too small to contain a CvlArchiveHeader.";
+
+			throw new ArgumentException(message, nameof(span));
+		}
 
 		var header = new CvlArchiveHeader();
 
@@ -76,11 +114,23 @@ public unsafe struct CvlArchiveHeader
 		return header;
 	}
 
-	/// <summary>Writes the header to a span using strict little-endian encoding.</summary>
+	/// <summary>
+	/// Writes the header to a span using strict little-endian encoding.
+	/// </summary>
+	/// <param name="span">
+	/// A span of at least 80 bytes receiving the serialized header.
+	/// </param>
+	/// <exception cref="ArgumentException">
+	/// <paramref name="span"/> is shorter than 80 bytes.
+	/// </exception>
 	public readonly void WriteTo(Span<byte> span)
 	{
 		if (span.Length < 80)
-			throw new ArgumentException("Span is too small to write a CvlArchiveHeader.", nameof(span));
+		{
+			var message = "Span is too small to write a CvlArchiveHeader.";
+
+			throw new ArgumentException(message, nameof(span));
+		}
 
 		fixed (byte* m = Magic)
 		{

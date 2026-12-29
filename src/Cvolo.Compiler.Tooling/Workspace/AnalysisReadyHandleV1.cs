@@ -7,6 +7,9 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public sealed class AnalysisReadyHandleV1
 {
+	/// <summary>
+	/// Creates a handle that certifies the given fully analyzed snapshot.
+	/// </summary>
 	internal AnalysisReadyHandleV1(ProjectSnapshot snapshot)
 	{
 		Snapshot = snapshot;

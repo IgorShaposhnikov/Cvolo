@@ -38,8 +38,14 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// </summary>
 	private readonly IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> _llvmStructTypes = llvmStructTypes;
 
+	/// <summary>
+	/// Target pointer width in bits used for native-sized integer types.
+	/// </summary>
 	private readonly int _nativePointerBits = nativePointerBits;
 
+	/// <summary>
+	/// LLVM context used to create internal representation types.
+	/// </summary>
 	private readonly LLVMContextRef _llvmContext = llvmContext ?? LLVMContextRef.Global;
 
 	/// <summary>
@@ -73,41 +79,44 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// <summary>
 	/// Lowers a semantic type to its current internal LLVM representation.
 	/// </summary>
-	/// <param name="t">Semantic type produced by analysis.</param>
-	/// <returns>The LLVM type used when emitting normal Cvolo IR.</returns>
-	public LLVMTypeRef Lower(TypeSymbol t)
+	/// <param name="type">Semantic type produced by analysis.</param>
+	/// <returns>
+	/// The LLVM type used when emitting normal Cvolo IR.
+	/// </returns>
+	public LLVMTypeRef Lower(TypeSymbol type)
 	{
-		ArgumentNullException.ThrowIfNull(t);
+		ArgumentNullException.ThrowIfNull(type);
 
 		// Managed/safe pointer values are represented as opaque byte pointers internally.
-		if (t is PointerTypeSymbol)
+		if (type is PointerTypeSymbol)
 			return LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0);
 
 		// LLVM opaque pointers do not require a materialized pointee layout.
 		// Explicit load, store and GEP operations still use the semantic element type.
-		if (t is RawPointerTypeSymbol)
+		if (type is RawPointerTypeSymbol)
 			return LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0);
 
 		// Slices are represented as { data pointer, 32-bit length }.
-		if (t is SliceTypeSymbol)
+		if (type is SliceTypeSymbol)
 		{
 			var opaquePtr = LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0);
+
 			return LlvmContextTypes.Struct(_llvmContext, [opaquePtr, _llvmContext.Int32Type], false);
 		}
 
-		if (t is ArrayTypeSymbol arr)
-			return LLVMTypeRef.CreateArray(Lower(arr.ElementType), (uint)arr.Size);
+		if (type is ArrayTypeSymbol array)
+			return LLVMTypeRef.CreateArray(Lower(array.ElementType), (uint)array.Size);
 
 		// NPO-eligible unions use the nullable-pointer representation selected by semantic analysis.
-		if (t is UnionTypeSymbol union && IsNullPointerUnion(union))
+		if (type is UnionTypeSymbol union && IsNullPointerUnion(union))
 			return LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0);
 
 		// Enums use the same LLVM storage type as their declared backing type.
-		if (t is EnumTypeSymbol enumType)
+		if (type is EnumTypeSymbol enumType)
 			return Lower(enumType.StorageType);
 
 		// Preserve the existing safe-delegate representation exactly during extraction.
-		if (t is DelegateTypeSymbol delegateType)
+		if (type is DelegateTypeSymbol delegateType)
 		{
 			// Native delegate storage is one opaque pointer. Its callable type is
 			// materialized from the managed native ABI plan only at the call boundary.
@@ -116,19 +125,22 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 				return LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0);
 
 			if (_delegateWordType.Handle == 0)
+			{
 				_delegateWordType = LlvmContextTypes.Struct(
 					_llvmContext,
 					[LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0), LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0)],
 					false);
+			}
+
 			return _delegateWordType;
 		}
 
 		// Declared aggregates are resolved through the module's named-type registry.
-		if (t is StructTypeSymbol || t is UnionTypeSymbol)
+		if (type is StructTypeSymbol || type is UnionTypeSymbol)
 		{
-			if (!_llvmStructTypes.TryGetValue(t.Identity, out var typeRef))
+			if (!_llvmStructTypes.TryGetValue(type.Identity, out var typeRef))
 			{
-				throw new InvalidOperationException($"No declared LLVM aggregate representation for '{t.Name}'.");
+				throw new InvalidOperationException($"No declared LLVM aggregate representation for '{type.Name}'.");
 			}
 
 			return typeRef;
@@ -136,7 +148,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 
 		// Primitive representations are selected by semantic identity. An unresolved
 		// runtime type cannot silently acquire an unrelated integer representation.
-		return t.Identity.Primitive switch
+		return type.Identity.Primitive switch
 		{
 			PrimitiveKind.Void => _llvmContext.VoidType,
 			PrimitiveKind.Int or PrimitiveKind.UInt => _llvmContext.Int32Type,
@@ -149,7 +161,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			PrimitiveKind.Double => _llvmContext.DoubleType,
 			PrimitiveKind.Bool => _llvmContext.Int1Type,
 			PrimitiveKind.String => LLVMTypeRef.CreatePointer(_llvmContext.Int8Type, 0),
-			_ => throw new InvalidOperationException($"No LLVM runtime representation for semantic type '{t.Name}'.")
+			_ => throw new InvalidOperationException($"No LLVM runtime representation for semantic type '{type.Name}'.")
 		};
 	}
 }

@@ -17,7 +17,14 @@ internal sealed class DeclarationEmitter(
 	Func<TypeSymbol, LLVMTypeRef> lowerFfiType,
 	IReadOnlySet<string>? definedGlobalNames)
 {
+	/// <summary>
+	/// Tracks export aliases already materialized during declaration emission.
+	/// </summary>
 	private readonly HashSet<string> _exportedSymbols = [];
+
+	/// <summary>
+	/// Builds native function and aggregate ABI details for declaration emission.
+	/// </summary>
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, lowerFfiType);
 
 	/// <summary>
@@ -59,6 +66,7 @@ internal sealed class DeclarationEmitter(
 		var unions = verifiedPhysical.Unions.AsEnumerable();
 		var structSchedule = structures.ToArray();
 		var unionSchedule = unions.ToArray();
+
 		foreach (var structType in structSchedule)
 		{
 			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
@@ -94,12 +102,14 @@ internal sealed class DeclarationEmitter(
 				continue;
 
 			var llvmUnion = codegen.LlvmStructTypes[unionType.Identity];
+
 			if (plan.Representation == UnionRepresentation.Raw)
 			{
 				// Raw storage must preserve the alignment chosen by the semantic plan.
 				// An actual variant is a better alignment carrier than guessing an integer
 				// from the byte alignment (which can differ on 32-bit targets).
 				var payload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)plan.Size));
+
 				if (plan.AlignmentCarrier is { } rawCarrier)
 				{
 					var carrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(rawCarrier), 0);
@@ -109,10 +119,12 @@ internal sealed class DeclarationEmitter(
 				{
 					llvmUnion.StructSetBody([payload], false);
 				}
+
 				continue;
 			}
 
 			var taggedPayload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)plan.PayloadExtent));
+
 			if (plan.AlignmentCarrier is { } taggedCarrier)
 			{
 				// The zero-length final field imposes the required alignment without
@@ -137,11 +149,11 @@ internal sealed class DeclarationEmitter(
 	private unsafe void VerifyAggregateLayouts(IReadOnlyList<StructTypeSymbol> structures, IReadOnlyList<UnionTypeSymbol> unions)
 	{
 		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
+
 		try
 		{
 			foreach (var structType in structures)
 			{
-
 				var plan = codegen.AggregateLayout.RequireStructPlan(structType);
 				var llvmType = codegen.LlvmStructTypes[structType.Identity];
 				VerifySizeAndAlignment(targetData, structType.Name, llvmType, plan.Size, plan.Alignment);
@@ -212,6 +224,7 @@ internal sealed class DeclarationEmitter(
 		var expectedFieldCount = plan.AlignmentCarrier is null
 			? plan.Representation == UnionRepresentation.Raw ? 1u : 2u
 			: plan.Representation == UnionRepresentation.Raw ? 2u : 3u;
+
 		if (llvmType.StructElementTypesCount != expectedFieldCount)
 			throw new InvalidOperationException($"LLVM union '{name}' has {llvmType.StructElementTypesCount} storage fields, expected {expectedFieldCount} for {plan.Representation}.");
 
@@ -220,9 +233,12 @@ internal sealed class DeclarationEmitter(
 
 		if (plan.Representation == UnionRepresentation.Tagged)
 		{
-			if (plan.TagOffset is not { } declaredTagOffset || declaredTagOffset != plan.PayloadExtent
+			if (plan.TagOffset is not { } declaredTagOffset
+				|| declaredTagOffset != plan.PayloadExtent
 				|| plan.Size < checked(plan.PayloadExtent + 1))
+			{
 				throw new InvalidOperationException($"LLVM tagged union '{name}' has an invalid discriminator receipt.");
+			}
 		}
 		else if (plan.TagOffset is not null)
 		{
@@ -235,7 +251,9 @@ internal sealed class DeclarationEmitter(
 		if (plan.Representation == UnionRepresentation.Raw)
 		{
 			if (plan.AlignmentCarrier is { } rawCarrier)
+			{
 				VerifyAlignmentCarrierField(llvmType.StructGetTypeAtIndex(1), codegen.Types.Lower(rawCarrier), name);
+			}
 
 			return;
 		}
@@ -250,7 +268,9 @@ internal sealed class DeclarationEmitter(
 			throw new InvalidOperationException($"LLVM layout disagrees with discriminator offset of '{name}': expected {tagOffset}, actual {actualTagOffset}.");
 
 		if (plan.AlignmentCarrier is { } taggedCarrier)
+		{
 			VerifyAlignmentCarrierField(llvmType.StructGetTypeAtIndex(2), codegen.Types.Lower(taggedCarrier), name);
+		}
 	}
 
 	/// <summary>
@@ -299,31 +319,70 @@ internal sealed class DeclarationEmitter(
 		DeclareVerifiedSignatures(signatures, boundaries);
 	}
 
+	/// <summary>
+	/// Declares each verified callable signature once and materializes verified export aliases.
+	/// </summary>
 	private void DeclareVerifiedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries boundaries)
 	{
+		var missingIdentityMessage = "Verified declaration has no callable identity.";
+		var missingReceiptMessage = "Verified declaration has no exact physical receipt.";
+		var duplicateExportMessage = "Verified export target was not declared exactly once.";
 		var declared = new HashSet<TypeIdentity>();
+
 		foreach (var signature in signatures)
 		{
 			if (signature.CallableIdentity is not { } identity)
-				throw new InvalidOperationException("Verified declaration has no callable identity.");
+				throw new InvalidOperationException(missingIdentityMessage);
+
 			if (!declared.Add(identity))
 				continue;
 
-			if (boundaries.ExternalDeclarations.TryGetValue(identity, out var external) && ReferenceEquals(external.Declaration, signature))
-				DeclareVerifiedExternal(signature.EmissionName, external.NativeName, external.Abi);
-			else if (boundaries.ImportedCallables.TryGetValue(identity, out var imported) && ReferenceEquals(imported.Declaration, signature))
-				DeclareImported(signature.EmissionName, imported.Abi);
-			else if (boundaries.LocalDefinitions.TryGetValue(identity, out var local) && ReferenceEquals(local.Declaration, signature))
-				DeclareVerifiedDefinition(local);
-			else
-				throw new InvalidOperationException("Verified declaration has no exact physical receipt.");
+			if (boundaries.ExternalDeclarations.TryGetValue(identity, out var external))
+			{
+				if (ReferenceEquals(external.Declaration, signature))
+				{
+					DeclareVerifiedExternal(signature.EmissionName, external.NativeName, external.Abi);
+
+					continue;
+				}
+			}
+
+			if (boundaries.ImportedCallables.TryGetValue(identity, out var imported))
+			{
+				if (ReferenceEquals(imported.Declaration, signature))
+				{
+					DeclareImported(signature.EmissionName, imported.Abi);
+
+					continue;
+				}
+			}
+
+			if (boundaries.LocalDefinitions.TryGetValue(identity, out var local))
+			{
+				if (ReferenceEquals(local.Declaration, signature))
+				{
+					DeclareVerifiedDefinition(local);
+
+					continue;
+				}
+			}
+
+			throw new InvalidOperationException(missingReceiptMessage);
 		}
 
 		foreach (var (alias, body) in boundaries.Exports)
 		{
-			if (!_exportedSymbols.Add(alias) || !codegen.Globals.TryGetValue(body.Name, out var target)
-				|| !codegen.FunctionTypes.TryGetValue(body.Name, out var functionType))
-				throw new InvalidOperationException("Verified export target was not declared exactly once.");
+			var addedExport = _exportedSymbols.Add(alias);
+			if (!addedExport)
+				throw new InvalidOperationException(duplicateExportMessage);
+
+			var hasTarget = codegen.Globals.TryGetValue(body.Name, out var target);
+			if (!hasTarget)
+				throw new InvalidOperationException(duplicateExportMessage);
+
+			var hasFunctionType = codegen.FunctionTypes.TryGetValue(body.Name, out var functionType);
+			if (!hasFunctionType)
+				throw new InvalidOperationException(duplicateExportMessage);
 
 			CreateExportAlias(alias, target, functionType);
 		}
@@ -341,6 +400,7 @@ internal sealed class DeclarationEmitter(
 		var type = native is null ? InternalAbiLowering.Build(codegen, abi) : native.CreateFunctionType();
 		var function = codegen.Module.AddFunction(name, type);
 		function.Linkage = receipt.ExternalLinkage ? LLVMLinkage.LLVMExternalLinkage : LLVMLinkage.LLVMInternalLinkage;
+
 		if (native is not null)
 		{
 			function.FunctionCallConv = CallingConventionResolver.Resolve(abi.CallingConvention, codegen.Module.Target);
@@ -354,12 +414,18 @@ internal sealed class DeclarationEmitter(
 		}
 
 		if (receipt.Policy.Inline)
+		{
 			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "alwaysinline");
+		}
 		else if (receipt.Policy.NeverInline)
+		{
 			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "noinline");
+		}
 
 		if (receipt.Policy.Exported)
+		{
 			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "sspstrong");
+		}
 
 		codegen.Globals.Add(name, function);
 		codegen.FunctionTypes.Add(name, type);
@@ -436,6 +502,7 @@ internal sealed class DeclarationEmitter(
 	private void CreateExportAlias(string exportName, LLVMValueRef target, LLVMTypeRef functionType)
 	{
 		var alias = codegen.Module.AddAlias2(functionType, 0, target, exportName);
+
 		if (codegen.SemanticTarget.IsWindows)
 		{
 			alias.DLLStorageClass = LLVMDLLStorageClass.LLVMDLLExportStorageClass;

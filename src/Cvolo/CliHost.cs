@@ -16,6 +16,19 @@ namespace Cvolo;
 /// </summary>
 internal static class CliHost
 {
+	/// <summary>
+	/// Runs the command-line host for the given arguments and returns the process exit code.
+	/// </summary>
+	/// <param name="args">
+	/// The raw command-line arguments, including the command name and its options.
+	/// </param>
+	/// <param name="observerOverride">
+	/// An observer injected by tests. When <see langword="null"/>, the host starts its own
+	/// process-scoped observability session.
+	/// </param>
+	/// <returns>
+	/// The exit code reported by the version check or by the dispatched command.
+	/// </returns>
 	internal static int Run(string[] args, ICompilerObserver? observerOverride = null)
 	{
 		// Stable CLI release contract. Keep this explicit instead of relying on the
@@ -29,10 +42,12 @@ internal static class CliHost
 			if (string.IsNullOrWhiteSpace(version))
 			{
 				Console.Error.WriteLine("Unable to determine Cvolo compiler version.");
+
 				return 1;
 			}
 
 			Console.WriteLine($"Cvolo {version}");
+
 			return 0;
 		}
 
@@ -60,18 +75,27 @@ internal static class CliHost
 		// The exit code is captured before completion so the recorded outcome and the recorded
 		// exitCode attribute always match the code the process actually returns.
 		var completed = 0;
+
+		// <summary>
+		// Completes the root invocation observation and releases the session writer once, so
+		// several terminal paths cannot record or flush the same invocation twice.
+		// </summary>
 		void CompleteOnce(string outcome, string? reason, int exitCode)
 		{
-			if (Interlocked.Exchange(ref completed, 1) != 0)
+			var wasAlreadyCompleted = Interlocked.Exchange(ref completed, 1) != 0;
+			if (wasAlreadyCompleted)
 				return;
+
 			scope.Complete(outcome, reason: reason, attributes: [new("exitCode", exitCode.ToString())]);
 			session?.Dispose();
 		}
 
 		EventHandler? onProcessExit = null;
+
 		if (observerOverride is null)
 		{
-			onProcessExit = (_, _) => CompleteOnce(Environment.ExitCode == 0 ? "success" : "faulted",
+			onProcessExit = (_, _) => CompleteOnce(
+				Environment.ExitCode == 0 ? "success" : "faulted",
 				Environment.ExitCode == 0 ? null : "nonzero_exit_code",
 				Environment.ExitCode);
 			AppDomain.CurrentDomain.ProcessExit += onProcessExit;
@@ -82,26 +106,35 @@ internal static class CliHost
 			// Commands return their exit code instead of terminating the process, so the process
 			// exit code is observed here and the root span closes with the real outcome.
 			var exitCode = Invoke(args);
-
 			if (exitCode == 0)
+			{
 				CompleteOnce("success", null, exitCode);
+			}
 			else
+			{
 				CompleteOnce("faulted", "nonzero_exit_code", exitCode);
+			}
 
 			return exitCode;
 		}
 		catch
 		{
 			CompleteOnce("faulted", "exception", -1);
+
 			throw;
 		}
 		finally
 		{
 			if (onProcessExit is not null)
+			{
 				AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
+			}
 		}
 	}
 
+	/// <summary>
+	/// Composes the command service graph and invokes the root command for the given arguments.
+	/// </summary>
 	private static int Invoke(string[] args)
 	{
 		var services = new ServiceCollection();
@@ -124,6 +157,7 @@ internal static class CliHost
 		using var serviceProvider = services.BuildServiceProvider();
 
 		var rootCommand = serviceProvider.GetRequiredService<CvoloRootCommand>();
+
 		return rootCommand.Parse(args).Invoke();
 	}
 }

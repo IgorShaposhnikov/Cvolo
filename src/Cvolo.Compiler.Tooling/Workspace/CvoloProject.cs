@@ -19,15 +19,20 @@ public sealed class CvoloProject : IDisposable
 	/// The workspace-session-local identifier of this project.
 	/// </summary>
 	public ProjectId Id { get; }
+
 	/// <summary>
 	/// The canonical absolute path of the project (file or directory).
 	/// </summary>
 	public string ProjectPath { get; }
+
 	/// <summary>
 	/// The immutable snapshot of the project as it was when opened.
 	/// </summary>
 	public ProjectSnapshot InitialSnapshot { get; }
 
+	/// <summary>
+	/// Creates a project owner over an initial snapshot and its workspace integration state.
+	/// </summary>
 	internal CvoloProject(
 		CvoloWorkspace workspace,
 		ProjectId id,
@@ -83,7 +88,15 @@ public sealed class CvoloProject : IDisposable
 			_documentIds,
 			allowRestore: false);
 
-		var snapshot = ProjectSnapshot.CreateOwned(Id, documents, externalUnits, packageSources, baseSourceFiles, observer: _workspace.Observer, previous: InitialSnapshot);
+		var snapshot = ProjectSnapshot.CreateOwned(
+			Id,
+			documents,
+			externalUnits,
+			packageSources,
+			baseSourceFiles,
+			observer: _workspace.Observer,
+			previous: InitialSnapshot);
+
 		return new CvoloProject(
 			_workspace,
 			Id,
@@ -94,6 +107,10 @@ public sealed class CvoloProject : IDisposable
 			CreateDocumentIdMap(snapshot, _documentIds));
 	}
 
+	/// <summary>
+	/// Builds the path-to-document map for a new snapshot, preserving identifiers from the previous
+	/// map for documents whose paths are still present.
+	/// </summary>
 	private static IReadOnlyDictionary<string, DocumentId> CreateDocumentIdMap(
 		ProjectSnapshot snapshot,
 		IReadOnlyDictionary<string, DocumentId>? previous)
@@ -104,7 +121,9 @@ public sealed class CvoloProject : IDisposable
 			: new Dictionary<string, DocumentId>(previous, comparer);
 
 		foreach (var document in snapshot.Documents.Values)
+		{
 			map[document.FilePath] = document.Id;
+		}
 
 		return map;
 	}
@@ -136,11 +155,13 @@ public sealed class CvoloProject : IDisposable
 			if (string.Equals(doc.FilePath, candidate, comparison))
 			{
 				documentId = doc.Id;
+
 				return true;
 			}
 		}
 
 		documentId = default;
+
 		return false;
 	}
 }

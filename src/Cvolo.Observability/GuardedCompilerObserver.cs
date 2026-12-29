@@ -9,7 +9,14 @@ namespace Cvolo.Observability;
 /// </summary>
 public sealed class GuardedCompilerObserver : ICompilerObserver
 {
+	/// <summary>
+	/// Wrapped observer that receives forwarded calls.
+	/// </summary>
 	private readonly ICompilerObserver _inner;
+
+	/// <summary>
+	/// Number of exceptions caught from the wrapped observer.
+	/// </summary>
 	private long _faults;
 
 	/// <summary>
@@ -18,6 +25,7 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 	public GuardedCompilerObserver(ICompilerObserver inner)
 	{
 		ArgumentNullException.ThrowIfNull(inner);
+
 		_inner = inner;
 	}
 
@@ -42,6 +50,7 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		catch (Exception)
 		{
 			Interlocked.Increment(ref _faults);
+
 			return false;
 		}
 	}
@@ -59,6 +68,7 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		catch (Exception)
 		{
 			Interlocked.Increment(ref _faults);
+
 			return NoopOperationScope.Instance;
 		}
 	}

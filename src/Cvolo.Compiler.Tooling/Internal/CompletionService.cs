@@ -29,10 +29,16 @@ internal static class CompletionService
 	/// item ids minted against an analysis stay unambiguous and are rejected by any other analysis,
 	/// including the probes used for member recovery.
 	/// </summary>
-	private static readonly ConditionalWeakTable<BindingContext, BinderToken> BinderTokenTable = new();
+	private static readonly ConditionalWeakTable<BindingContext, BinderToken> _binderTokenTable = new();
 
+	/// <summary>
+	/// Carries the stable opaque token assigned to one binder context for completion item ids.
+	/// </summary>
 	private sealed class BinderToken
 	{
+		/// <summary>
+		/// Opaque identifier minted when the binder context is first referenced by completion.
+		/// </summary>
 		public required Guid Value { get; init; }
 	}
 
@@ -63,11 +69,13 @@ internal static class CompletionService
 			[
 				new KeyValuePair<string, string>("candidateCount", result.Candidates.Count.ToString()),
 			]);
+
 			return result;
 		}
 		catch (Exception)
 		{
 			scope.Complete("faulted", reason: "exception");
+
 			throw;
 		}
 	}
@@ -75,34 +83,54 @@ internal static class CompletionService
 	/// <summary>
 	/// Provenance of the semantic query for one completion request: the original parse status
 	/// before any recovery, the fallback/probe (if any) that shaped the final query context, and
-	/// the resulting context (§32 <c>decision.completion.recovery</c>).
+	/// the resulting context (Â§32 <c>decision.completion.recovery</c>).
 	/// </summary>
 	private sealed class CompletionProvenance
 	{
-		/// <summary>Original parse status: lexical (no analysis requested), unit_present, or no_unit.</summary>
+		/// <summary>
+		/// Original parse status: lexical (no analysis requested), unit_present, or no_unit.
+		/// </summary>
 		public string ParseStatus { get; set; } = "lexical";
 
-		/// <summary>Last applied recovery, shaping the final context: none | unit_probe | member_probe | member_fallback | initializer_probe | initializer_fallback.</summary>
+		/// <summary>
+		/// Last applied recovery, shaping the final context: none | unit_probe | member_probe |
+		/// member_fallback | initializer_probe | initializer_fallback.
+		/// </summary>
 		public string Recovery { get; set; } = "none";
 
-		/// <summary>Final semantic query context, or not_run when no semantic query executed.</summary>
+		/// <summary>
+		/// Final semantic query context, or not_run when no semantic query executed.
+		/// </summary>
 		public string QueryContext { get; set; } = "not_run";
 	}
 
+	/// <summary>
+	/// Emits the recovery decision event for a completion request that used semantic analysis,
+	/// recording the parse status, the last applied recovery, and the final query context.
+	/// </summary>
 	private static void EmitRecoveryDecision(
 		ICompilerObserver observer, ProjectSnapshot project, CompletionProvenance provenance, CompletionResult result)
 	{
-		if (provenance.ParseStatus == "lexical"
-			|| !observer.IsEnabled(CompilerEventKind.Decision, DiagnosticDetail.L1))
-		{
+		if (provenance.ParseStatus == "lexical")
 			return;
-		}
 
-		var outcome = provenance.Recovery == "none"
-			? "none"
-			: provenance.Recovery.Contains("fallback", StringComparison.Ordinal)
-				? "fallback"
-				: "probe";
+		if (!observer.IsEnabled(CompilerEventKind.Decision, DiagnosticDetail.L1))
+			return;
+
+		string outcome;
+
+		if (provenance.Recovery == "none")
+		{
+			outcome = "none";
+		}
+		else if (provenance.Recovery.Contains("fallback", StringComparison.Ordinal))
+		{
+			outcome = "fallback";
+		}
+		else
+		{
+			outcome = "probe";
+		}
 
 		observer.Emit(new CompilerEvent
 		{
@@ -123,6 +151,11 @@ internal static class CompletionService
 		});
 	}
 
+	/// <summary>
+	/// Performs the completion request workflow after the outer operation span has started:
+	/// lexical context classification, fast-path keyword and template answers, semantic analysis
+	/// recovery, candidate expansion, filtering, and provenance recording.
+	/// </summary>
 	private static CompletionResult ComputeCore(ProjectSnapshot project, DocumentSnapshot doc, int position, CompletionProvenance provenance)
 	{
 		var textContext = CompletionTextContext.Analyze(doc.Text, position);
@@ -130,12 +163,14 @@ internal static class CompletionService
 
 		if (textContext.IsCommentOrLiteral)
 			return new CompletionResult(span, []);
+
 		// Immediately after "extension " the parser may have no extension node
 		// yet. Offer only names introduced by real type-declaration tokens;
 		// arbitrary capitalized identifiers and expression functions are not
 		// extension targets. Prefer the closest preceding declaration.
 		var beforeExtensionCaret = doc.Text.ToString()[..position];
-		var targetMatch = Regex.Match(beforeExtensionCaret,
+		var targetMatch = Regex.Match(
+			beforeExtensionCaret,
 			@"(?<![A-Za-z0-9_])extension[ \t]+(?<target>[A-Za-z_][A-Za-z0-9_]*)?$");
 		if (targetMatch.Success && !textContext.IsAttributeContext)
 		{
@@ -146,25 +181,40 @@ internal static class CompletionService
 			stream.Fill();
 			var typeNames = new List<(string Name, int Offset)>();
 			var tokens = stream.GetTokens()
-				.Where(t => t.Channel == Lexer.DefaultTokenChannel && t.Type != TokenConstants.EOF)
+				.Where(token => token.Channel == Lexer.DefaultTokenChannel && token.Type != TokenConstants.EOF)
 				.ToArray();
+
 			for (var i = 0; i + 1 < tokens.Length; i++)
 			{
-				if (tokens[i].StartIndex >= targetMatch.Index) break;
-				if (tokens[i].Type is not (CvoloLexer.STRUCT or CvoloLexer.UNION
-					or CvoloLexer.INTERFACE or CvoloLexer.PROTOCOL
+				if (tokens[i].StartIndex >= targetMatch.Index)
+					break;
+
+				if (tokens[i].Type is not (CvoloLexer.STRUCT
+					or CvoloLexer.UNION
+					or CvoloLexer.INTERFACE
+					or CvoloLexer.PROTOCOL
 					or CvoloLexer.ENUM))
+				{
 					continue;
-				if (tokens[i + 1].Type == CvoloLexer.Identifier
-					&& tokens[i + 1].Text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-					typeNames.Add((tokens[i + 1].Text, tokens[i + 1].StartIndex));
+				}
+
+				if (tokens[i + 1].Type != CvoloLexer.Identifier)
+					continue;
+
+				if (!tokens[i + 1].Text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+					continue;
+
+				typeNames.Add((tokens[i + 1].Text, tokens[i + 1].StartIndex));
 			}
-			var types = typeNames.OrderByDescending(item => item.Offset)
-				.DistinctBy(item => item.Name)
-				.Select(item => new Completion.CompletionCandidate(
-					null, item.Name, item.Name, Completion.CompletionKind.Type,
+
+			var types = typeNames
+				.OrderByDescending(declaredType => declaredType.Offset)
+				.DistinctBy(declaredType => declaredType.Name)
+				.Select(declaredType => new Completion.CompletionCandidate(
+					null, declaredType.Name, declaredType.Name, Completion.CompletionKind.Type,
 					null, null, CompletionResolvableFields.None))
 				.ToArray();
+
 			return new CompletionResult(span, types);
 		}
 
@@ -172,10 +222,7 @@ internal static class CompletionService
 		// No compilation unit exists yet, so do not depend on semantic recovery
 		// to offer the compiler's authoritative top-level keyword list.
 		var beforeCaret = doc.Text.ToString()[..position].Trim();
-		if (beforeCaret.Length > 0
-			&& string.Equals(beforeCaret, textContext.Prefix, StringComparison.Ordinal)
-			&& !textContext.IsMemberAccessContext
-			&& !textContext.IsAttributeContext)
+		if (IsBareDeclarationPrefix(beforeCaret, textContext))
 		{
 			var declarations = CompletionKeywordProvider.For(AnalysisContext.Declaration)
 				.Where(word => word.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -183,8 +230,10 @@ internal static class CompletionService
 					null, word, word, Completion.CompletionKind.Keyword,
 					null, null, CompletionResolvableFields.None))
 				.ToArray();
+
 			return new CompletionResult(span, declarations);
 		}
+
 		if (textContext.IsTryHandlerContext)
 		{
 			var words = new[] { "catch", "finally" };
@@ -194,6 +243,7 @@ internal static class CompletionService
 					null, word, word, Completion.CompletionKind.Keyword,
 					null, null, CompletionResolvableFields.None))
 				.ToArray();
+
 			return new CompletionResult(span, handlers);
 		}
 
@@ -203,6 +253,7 @@ internal static class CompletionService
 		if (textContext.IsDestructorContext)
 		{
 			var destructorCandidates = new List<Completion.CompletionCandidate>();
+
 			if (textContext.DestructorTypeName.Length > 0)
 			{
 				var name = textContext.DestructorTypeName;
@@ -214,6 +265,7 @@ internal static class CompletionService
 					new CompletionPlaceholder(""),
 					new CompletionLiteral("\n}"),
 				]);
+
 				destructorCandidates.Add(new Completion.CompletionCandidate(
 					null, $"~{name}()", plainStub, Completion.CompletionKind.Method,
 					null, plan, CompletionResolvableFields.None));
@@ -228,6 +280,7 @@ internal static class CompletionService
 		if (textContext.IsAttributeContext)
 		{
 			var attributeCandidates = new List<Completion.CompletionCandidate>();
+
 			foreach (var name in DeclarationPass.IntrinsicAttributeNames)
 			{
 				if (!name.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -283,8 +336,10 @@ internal static class CompletionService
 								null, keyword, keyword, Completion.CompletionKind.Keyword,
 								null, null, CompletionResolvableFields.None))
 							.ToArray();
+
 						return new CompletionResult(span, typeKeywords);
 					}
+
 					// The primary parse produced no unit. A member-shaped or aggregate-initializer
 					// request can still be recovered by the probes below; anything else degrades to empty.
 					if (textContext.IsStatementStartContext)
@@ -295,8 +350,10 @@ internal static class CompletionService
 								null, keyword, keyword, Completion.CompletionKind.Keyword,
 								null, null, CompletionResolvableFields.None))
 							.ToArray();
+
 						return new CompletionResult(span, statementKeywords);
 					}
+
 					if (!textContext.IsMemberAccessContext && !textContext.IsAggregateInitializerName)
 						return new CompletionResult(span, []);
 				}
@@ -318,13 +375,22 @@ internal static class CompletionService
 			// context). That must not suppress a recoverable member request; the probe below
 			// runs a parseable snapshot instead.
 			if (unit is not null && analysis.BinderContext is { } binderContext)
-				(queryContext, queryCandidates) = RunQuery(project.Observer, binderContext, unit, queryPosition, textContext.IsAggregateInitializerValue);
+			{
+				(queryContext, queryCandidates) = RunQuery(
+					project.Observer,
+					binderContext,
+					unit,
+					queryPosition,
+					textContext.IsAggregateInitializerValue);
+			}
 		}
 
 		// A malformed statement block can have a partial unit but no semantic
 		// binder. Preserve only compiler-defined statement keywords in that case.
 		if (queryContext == AnalysisContext.None && textContext.IsStatementStartContext)
+		{
 			queryContext = AnalysisContext.Statement;
+		}
 
 		// A declaration name slot (`Window |`, `Window g|`) is not an expression or statement
 		// position. An incomplete declaration produces no declaration node, so the query would
@@ -370,8 +436,7 @@ internal static class CompletionService
 		// through to the ambient value surface and leak globals, functions, or keywords into a
 		// slot that only names a field. Probe a parseable snapshot and offer the aggregate's own
 		// fields instead.
-		if (textContext.IsAggregateInitializerName
-			&& (queryContext != AnalysisContext.Initializer || queryCandidates.Count == 0))
+		if (ShouldRecoverInitializerQuery(textContext, queryContext, queryCandidates))
 		{
 			var recovered = TryRecoverInitializerQuery(project, doc, position);
 			if (recovered is { } recoveredResult)
@@ -421,24 +486,38 @@ internal static class CompletionService
 
 				// A semantic label is expanded at most once. Distinct overloads remain separate inside
 				// that exact compiler-selected group; unrelated owners are never merged by short name.
-				if (candidate.CallableGroupKey is not null && !expandedCallableCandidates.Add((candidate.Label, candidate.Kind)))
-					continue;
+				if (candidate.CallableGroupKey is not null)
+				{
+					var isNewCallableGroup = expandedCallableCandidates.Add((candidate.Label, candidate.Kind));
+					if (!isNewCallableGroup)
+						continue;
+				}
 
-				if (!seen.Add((candidate.Label, kind)))
+				var isNewCandidate = seen.Add((candidate.Label, kind));
+				if (!isNewCandidate)
 					continue;
 
 				var expanded = analyzedForCandidates?.BinderContext is { } expansionContext
-					? ExpandOverloads(expansionContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span)
+					? ExpandOverloads(
+						expansionContext,
+						candidate.CallableGroupKey,
+						candidate.Label,
+						kind,
+						doc.Text,
+						span)
 					: null;
 				if (expanded is not null)
 				{
 					candidates.AddRange(expanded);
+
 					continue;
 				}
 			}
-			else if (!seen.Add((candidate.Label, kind)))
+			else
 			{
-				continue;
+				var isNewCandidate = seen.Add((candidate.Label, kind));
+				if (!isNewCandidate)
+					continue;
 			}
 
 			candidates.Add(new Completion.CompletionCandidate(
@@ -454,13 +533,16 @@ internal static class CompletionService
 		{
 			foreach (var keyword in CompletionKeywordProvider.TypeKeywordList)
 			{
-				if (keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase)
-					&& seen.Add((keyword, Completion.CompletionKind.Keyword)))
-				{
-					candidates.Add(new Completion.CompletionCandidate(
-						null, keyword, keyword, Completion.CompletionKind.Keyword,
-						null, null, CompletionResolvableFields.None));
-				}
+				if (!keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
+					continue;
+
+				var isNewKeyword = seen.Add((keyword, Completion.CompletionKind.Keyword));
+				if (!isNewKeyword)
+					continue;
+
+				candidates.Add(new Completion.CompletionCandidate(
+					null, keyword, keyword, Completion.CompletionKind.Keyword,
+					null, null, CompletionResolvableFields.None));
 			}
 		}
 
@@ -470,16 +552,20 @@ internal static class CompletionService
 		// symbols, but the compiler's statement keyword set is authoritative
 		// at that boundary. Do not turn member or initializer contexts into
 		// statements: those have dedicated completion contracts.
-		var keywordContext = textContext.IsStatementStartContext
-			&& queryContext is not (AnalysisContext.Member or AnalysisContext.Initializer or AnalysisContext.DeclarationName)
-			? AnalysisContext.Statement
-			: queryContext;
+		var keywordContext = queryContext;
+
+		if (IsStatementKeywordContext(textContext, queryContext))
+		{
+			keywordContext = AnalysisContext.Statement;
+		}
+
 		foreach (var keyword in CompletionKeywordProvider.For(keywordContext))
 		{
 			if (!keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
 				continue;
 
-			if (!seen.Add((keyword, Completion.CompletionKind.Keyword)))
+			var isNewKeyword = seen.Add((keyword, Completion.CompletionKind.Keyword));
+			if (!isNewKeyword)
 				continue;
 
 			candidates.Add(new Completion.CompletionCandidate(
@@ -489,30 +575,20 @@ internal static class CompletionService
 
 		// A raw-pointer field rejects `null` in safe code, so do not offer a keyword the compiler
 		// will refuse. An unsafe or embedded raw-pointer slot still accepts it.
-		if (textContext.IsAggregateInitializerValue
-			&& textContext.AggregateInitializerFieldName is { } slotField
-			&& textContext.AggregateInitializerTypeName is { } slotType
-			&& unit is { } slotUnit
-			&& analysis.BinderContext is { } slotContext
-			&& CompletionQuery.IsRawPointerInitializerField(slotContext, slotType, slotField)
-			&& !CompletionQuery.IsWithinUnsafeRegion(slotUnit, position))
+		if (IsSafeRawPointerInitializerSlot(textContext, unit, analysis, position))
 		{
 			candidates.RemoveAll(candidate =>
 				candidate.Kind == Completion.CompletionKind.Keyword && candidate.Label == "null");
 		}
 
-		candidates.RemoveAll(candidate =>
-			candidate.Kind == Completion.CompletionKind.Function &&
-			candidate.Label is "sizeof" or "alignof" or "offsetof");
+		candidates.RemoveAll(IsUnsupportedIntrinsicOperator);
 
 		// A field-name slot whose typed prefix matches none of the aggregate's fields must not
 		// collapse to an empty list: that hides the creatable fields entirely. Fall back to the
 		// remaining eligible fields, tagged with a client filter text that keeps them visible
 		// under the typed prefix while the replacement range stays the typed prefix. A filtering
 		// client (VS Code) would otherwise drop every item that does not match its own query.
-		if (queryContext == AnalysisContext.Initializer
-			&& !candidates.Any(candidate =>
-				candidate.Kind is Completion.CompletionKind.StructField or Completion.CompletionKind.UnionVariant))
+		if (NeedsInitializerFieldFallback(queryContext, candidates))
 		{
 			foreach (var candidate in queryCandidates)
 			{
@@ -520,7 +596,8 @@ internal static class CompletionService
 					continue;
 
 				var kind = MapKind(candidate.Kind);
-				if (!seen.Add((candidate.Label, kind)))
+				var isNewCandidate = seen.Add((candidate.Label, kind));
+				if (!isNewCandidate)
 					continue;
 
 				candidates.Add(new Completion.CompletionCandidate(
@@ -539,14 +616,147 @@ internal static class CompletionService
 				? CompletionKeywordProvider.IsValueTypeKeyword
 				: CompletionKeywordProvider.IsTypeKeyword;
 
-			candidates.RemoveAll(candidate =>
-				candidate.Kind != Completion.CompletionKind.Type &&
-				candidate.Kind != Completion.CompletionKind.Namespace &&
-				!(candidate.Kind == Completion.CompletionKind.Keyword && isKeywordAllowed(candidate.Label)));
+			// <summary>
+			// Reports candidates that must not survive in a type or type-argument position,
+			// keeping only type names, namespaces, and allowed type keywords.
+			// </summary>
+			bool IsDisallowedTypeCandidate(Completion.CompletionCandidate candidate)
+			{
+				if (candidate.Kind is Completion.CompletionKind.Type or Completion.CompletionKind.Namespace)
+				{
+					return false;
+				}
+
+				if (candidate.Kind != Completion.CompletionKind.Keyword)
+				{
+					return true;
+				}
+
+				return !isKeywordAllowed(candidate.Label);
+			}
+
+			candidates.RemoveAll(IsDisallowedTypeCandidate);
 		}
 
 		provenance.QueryContext = queryContext.ToString();
+
 		return new CompletionResult(span, candidates);
+	}
+
+	/// <summary>
+	/// Reports whether the trimmed text before the caret is a bare declaration prefix that should
+	/// offer the compiler's top-level declaration keywords without semantic analysis.
+	/// </summary>
+	private static bool IsBareDeclarationPrefix(string beforeCaret, CompletionTextContext textContext)
+	{
+		if (beforeCaret.Length == 0)
+			return false;
+
+		if (!string.Equals(beforeCaret, textContext.Prefix, StringComparison.Ordinal))
+			return false;
+
+		if (textContext.IsMemberAccessContext)
+			return false;
+
+		return !textContext.IsAttributeContext;
+	}
+
+	/// <summary>
+	/// Reports whether an aggregate initializer name should be re-queried through the recovery path
+	/// because the main query did not return initializer candidates for the slot.
+	/// </summary>
+	private static bool ShouldRecoverInitializerQuery(
+		CompletionTextContext textContext,
+		AnalysisContext queryContext,
+		IReadOnlyList<Analysis.Completion.CompletionCandidate> queryCandidates)
+	{
+		if (!textContext.IsAggregateInitializerName)
+			return false;
+
+		if (queryContext != AnalysisContext.Initializer)
+			return true;
+
+		return queryCandidates.Count == 0;
+	}
+
+	/// <summary>
+	/// Reports whether an initializer field-name slot needs the fallback pass that restores
+	/// aggregate fields hidden by prefix filtering.
+	/// </summary>
+	private static bool NeedsInitializerFieldFallback(
+		AnalysisContext queryContext, List<Completion.CompletionCandidate> candidates)
+	{
+		if (queryContext != AnalysisContext.Initializer)
+			return false;
+
+		return !candidates.Any(IsStructOrUnionFieldCandidate);
+	}
+
+	/// <summary>
+	/// Reports whether a tooling candidate represents a struct field or union variant that can
+	/// fill an aggregate initializer field-name slot.
+	/// </summary>
+	private static bool IsStructOrUnionFieldCandidate(Completion.CompletionCandidate candidate)
+	{
+		return candidate.Kind is Completion.CompletionKind.StructField or Completion.CompletionKind.UnionVariant;
+	}
+
+	/// <summary>
+	/// Reports whether a candidate is one of the intrinsic operator keywords that are never offered
+	/// as completion functions in expression positions.
+	/// </summary>
+	private static bool IsUnsupportedIntrinsicOperator(Completion.CompletionCandidate candidate)
+	{
+		if (candidate.Kind != Completion.CompletionKind.Function)
+			return false;
+
+		return candidate.Label is "sizeof" or "alignof" or "offsetof";
+	}
+
+	/// <summary>
+	/// Reports whether the caret sits on a raw-pointer aggregate initializer field that rejects
+	/// `null` in safe code, so the unsafe-only keyword must not be offered there.
+	/// </summary>
+	private static bool IsSafeRawPointerInitializerSlot(
+		CompletionTextContext textContext,
+		CompilationUnitSyntax? unit,
+		AnalyzedProject analysis,
+		int position)
+	{
+		if (!textContext.IsAggregateInitializerValue)
+			return false;
+
+		if (textContext.AggregateInitializerFieldName is not { } slotField)
+			return false;
+
+		if (textContext.AggregateInitializerTypeName is not { } slotType)
+			return false;
+
+		if (unit is not { } slotUnit)
+			return false;
+
+		if (analysis.BinderContext is not { } slotContext)
+			return false;
+
+		if (!CompletionQuery.IsRawPointerInitializerField(slotContext, slotType, slotField))
+			return false;
+
+		return !CompletionQuery.IsWithinUnsafeRegion(slotUnit, position);
+	}
+
+	/// <summary>
+	/// Reports whether the completion site should use the statement keyword set instead of the
+	/// semantic query context, while preserving dedicated member, initializer, and declaration slots.
+	/// </summary>
+	private static bool IsStatementKeywordContext(
+		CompletionTextContext textContext, AnalysisContext queryContext)
+	{
+		if (!textContext.IsStatementStartContext)
+			return false;
+
+		return queryContext is not (AnalysisContext.Member
+			or AnalysisContext.Initializer
+			or AnalysisContext.DeclarationName);
 	}
 
 	/// <summary>
@@ -560,7 +770,7 @@ internal static class CompletionService
 		if (analysis.BinderContext is not { } context)
 			return null;
 
-		if (!BinderTokenTable.TryGetValue(context, out var token) || token.Value != itemId.SnapshotToken)
+		if (!_binderTokenTable.TryGetValue(context, out var token) || token.Value != itemId.SnapshotToken)
 			return null;
 
 		var all = EnumerateAll(context);
@@ -568,6 +778,7 @@ internal static class CompletionService
 			return null;
 
 		var function = all[itemId.Value];
+
 		return new CompletionResolvedInfo(DetailOf(context, function), DocumentationOf(context, function));
 	}
 
@@ -579,17 +790,22 @@ internal static class CompletionService
 	private static List<Completion.CompletionCandidate>? ExpandOverloads(
 		BindingContext? context, string? callableGroupKey, string label, Completion.CompletionKind kind, SourceText text, TextSpan span)
 	{
-		if (context is null || callableGroupKey is null
-			|| !GroupFor(context, callableGroupKey, out var functions)
-			|| functions.Count == 0)
-		{
+		if (context is null)
 			return null;
-		}
+
+		if (callableGroupKey is null)
+			return null;
+
+		if (!GroupFor(context, callableGroupKey, out var functions))
+			return null;
+
+		if (functions.Count == 0)
+			return null;
 
 		var all = EnumerateAll(context);
 		var token = TokenFor(context);
-		var onlyOne = functions.Count == 1;
 		var result = new List<Completion.CompletionCandidate>(functions.Count);
+
 		foreach (var function in functions)
 		{
 			var ordinal = all.IndexOf(function);
@@ -618,30 +834,53 @@ internal static class CompletionService
 		if (context.OverloadedFunctions.TryGetValue(key, out var instance))
 		{
 			functions = instance;
+
 			return true;
 		}
 
 		if (context.AssociatedFunctions.TryGetValue(key, out var associated))
 		{
 			functions = associated;
+
 			return true;
 		}
+
 		functions = [];
+
 		return false;
 	}
 
+	/// <summary>
+	/// Flattens all overloaded and associated function groups in deterministic key order so item
+	/// ordinals resolve to the same function for both enumeration and lazy resolution.
+	/// </summary>
 	private static List<FunctionSymbol> EnumerateAll(BindingContext context)
 	{
 		var result = new List<FunctionSymbol>();
-		foreach (var entry in context.OverloadedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-			result.AddRange(entry.Value);
-		foreach (var entry in context.AssociatedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-			result.AddRange(entry.Value);
+
+		foreach (var functionGroup in context.OverloadedFunctions.OrderBy(group => group.Key, StringComparer.Ordinal))
+		{
+			result.AddRange(functionGroup.Value);
+		}
+
+		foreach (var functionGroup in context.AssociatedFunctions.OrderBy(group => group.Key, StringComparer.Ordinal))
+		{
+			result.AddRange(functionGroup.Value);
+		}
+
 		return result;
 	}
 
+	/// <summary>
+	/// Returns the stable opaque token for <paramref name="context"/>, minting one on first use
+	/// so completion item ids stay bound to the exact analysis that produced them.
+	/// </summary>
 	private static Guid TokenFor(BindingContext context)
-		=> BinderTokenTable.GetValue(context, static _ => new BinderToken { Value = Guid.NewGuid() }).Value;
+	{
+		return _binderTokenTable
+			.GetValue(context, static _ => new BinderToken { Value = Guid.NewGuid() })
+			.Value;
+	}
 
 	/// <summary>
 	/// The initial distinguishing detail for a callable candidate: return type, source name, and
@@ -654,6 +893,7 @@ internal static class CompletionService
 			.Select(parameter => parameter.HasDefault
 				? $"{parameter.Type.Name} {parameter.Name} = {parameter.DefaultArgument!.DisplayText}"
 				: $"{parameter.Type.Name} {parameter.Name}");
+
 		return $"{function.ReturnType.Name} {SourceNameOf(context, function)}({string.Join(", ", parameters)})";
 	}
 
@@ -663,19 +903,26 @@ internal static class CompletionService
 	/// supplies the arguments and the final cursor but no leading or trailing parenthesis; when the
 	/// call is closed or being edited mid-arguments, no plan is produced.
 	/// </summary>
-
 	private static CompletionInsertionPlan? BuildInsertionPlan(string label, FunctionSymbol function, SourceText text, TextSpan span)
 	{
 		var next = span.End;
+
 		while (next < text.Length && char.IsWhiteSpace(text[next]))
+		{
 			next++;
+		}
+
 		var parenAfterName = next < text.Length && text[next] == '(';
 
 		if (span.Length == 0)
 		{
 			var prev = span.Start - 1;
+
 			while (prev >= 0 && char.IsWhiteSpace(text[prev]))
+			{
 				prev--;
+			}
+
 			if (prev >= 0 && text[prev] == '(')
 			{
 				// Freshly opened call: `name(|`. The cursor is right inside the parens with no
@@ -683,6 +930,7 @@ internal static class CompletionService
 				var segments = new List<CompletionInsertSegment>();
 				AppendParameterPlaceholders(segments, function);
 				segments.Add(new CompletionFinalCursor());
+
 				return new CompletionInsertionPlan(segments);
 			}
 
@@ -698,6 +946,7 @@ internal static class CompletionService
 			var segments = new List<CompletionInsertSegment> { new CompletionLiteral(label) };
 			AppendParameterPlaceholders(segments, function);
 			segments.Add(new CompletionFinalCursor());
+
 			return new CompletionInsertionPlan(segments);
 		}
 
@@ -705,6 +954,7 @@ internal static class CompletionService
 		AppendParameterPlaceholders(fullCall, function);
 		fullCall.Add(new CompletionLiteral(")"));
 		fullCall.Add(new CompletionFinalCursor());
+
 		return new CompletionInsertionPlan(fullCall);
 	}
 
@@ -715,15 +965,26 @@ internal static class CompletionService
 	private static void AppendParameterPlaceholders(List<CompletionInsertSegment> segments, FunctionSymbol function)
 	{
 		var first = true;
+
 		foreach (var parameter in function.DeclaredParameters)
 		{
 			if (!first)
+			{
 				segments.Add(new CompletionLiteral(", "));
+			}
+
 			first = false;
-			segments.Add(new CompletionPlaceholder(parameter.HasDefault ? parameter.DefaultArgument!.DisplayText : parameter.Name));
+			var placeholderText = parameter.HasDefault
+				? parameter.DefaultArgument!.DisplayText
+				: parameter.Name;
+			segments.Add(new CompletionPlaceholder(placeholderText));
 		}
 	}
 
+	/// <summary>
+	/// Renders the plain-text insertion label from the literal segments of a structured insertion
+	/// plan, falling back to the supplied label when no plan exists.
+	/// </summary>
 	private static string RenderPlainText(CompletionInsertionPlan? plan, string fallback)
 	{
 		if (plan is null)
@@ -738,8 +999,11 @@ internal static class CompletionService
 				continue;
 
 			label ??= literal.Text;
+
 			if (literal.Text == "(")
+			{
 				opensCall = true;
+			}
 		}
 
 		if (label is null)
@@ -755,15 +1019,19 @@ internal static class CompletionService
 	private static bool IsInsideOpenCall(SourceText text, int position)
 	{
 		var depth = 0;
+
 		for (var i = position - 1; i >= 0; i--)
 		{
-			var ch = text[i];
-			if (ch == ')')
+			var character = text[i];
+			if (character == ')')
+			{
 				depth++;
-			else if (ch == '(')
+			}
+			else if (character == '(')
 			{
 				if (depth == 0)
 					return true;
+
 				depth--;
 			}
 		}
@@ -771,13 +1039,17 @@ internal static class CompletionService
 		return false;
 	}
 
+	/// <summary>
+	/// Extracts the contiguous documentation block for a bound function's declaration node, or
+	/// <see langword="null"/> when the declaration cannot be located in the bound file contexts.
+	/// </summary>
 	private static string? DocumentationOf(BindingContext context, FunctionSymbol function)
 	{
-		if (FindDeclaration(context, function) is not { } found
-			|| !context.FileContexts.TryGetValue(found.Unit, out var fileContext))
-		{
+		if (FindDeclaration(context, function) is not { } found)
 			return null;
-		}
+
+		if (!context.FileContexts.TryGetValue(found.Unit, out var fileContext))
+			return null;
 
 		return ExtractDocumentation(fileContext.Source, found.Node.Span.Start);
 	}
@@ -791,6 +1063,7 @@ internal static class CompletionService
 		foreach (var unit in context.FileContexts.Keys)
 		{
 			var ns = unit.NamespaceDeclaration?.Name;
+
 			if (unit.NamespaceDeclaration is { } namespaceDeclaration)
 			{
 				foreach (var member in namespaceDeclaration.Members)
@@ -810,64 +1083,107 @@ internal static class CompletionService
 		return null;
 	}
 
+	/// <summary>
+	/// Dispatches each syntax node shape to its dedicated declaration matcher and returns the
+	/// matching node when the symbol belongs to that declaration.
+	/// </summary>
 	private static SyntaxNode? MatchNode(BindingContext context, SyntaxNode node, string? ns, FunctionSymbol function)
 	{
 		switch (node)
 		{
-			case FunctionDeclarationSyntax func:
-				{
-					var baseName = func.Name is "main" or "Main" ? "main" : context.GetMangledName(func.Name, ns);
-					return TryResolveParameters(context, func.Parameters) is { } types
-						&& string.Equals(context.GetOverloadedMangledName(baseName, types), function.Name, StringComparison.Ordinal)
-						? node
-						: null;
-				}
+			case FunctionDeclarationSyntax functionDeclaration:
+				return MatchFunctionDeclaration(context, functionDeclaration, ns, function);
+
 			case ExtensionDeclarationSyntax extension:
-				{
-					var extendedType = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
-					foreach (var method in extension.Methods)
-					{
-						var baseName = context.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", ns);
-						if (extendedType is not null && TryResolveParameters(context, method.Parameters) is { } types)
-						{
-							// An associated callable is registered without the synthetic receiver, so
-							// its signature must be compared against the declared parameters only.
-							IReadOnlyList<TypeSymbol> signatureTypes = types;
-							if (!method.IsAssociated)
-							{
-								var withReceiver = new List<TypeSymbol>(types.Count + 1)
-							{
-								new PointerTypeSymbol(extendedType, isMutable: false),
-							};
-								withReceiver.AddRange(types);
-								signatureTypes = withReceiver;
-							}
+				return MatchExtensionDeclaration(context, extension, ns, function);
 
-							if (string.Equals(context.GetOverloadedMangledName(baseName, signatureTypes), function.Name, StringComparison.Ordinal))
-								return method;
-						}
-					}
-
-					foreach (var constructor in extension.Constructors)
-					{
-						var baseName = context.GetMangledName(extension.ExtendedTypeName, ns);
-						if (TryResolveParameters(context, constructor.Parameters) is { } types
-							&& string.Equals(context.GetOverloadedMangledName(baseName, types), function.Name, StringComparison.Ordinal))
-						{
-							return constructor;
-						}
-					}
-
-					return null;
-				}
 			default:
 				return null;
 		}
 	}
 
+	/// <summary>
+	/// Matches a free function declaration against the symbol by re-deriving its overloaded
+	/// mangled name from the declared parameter types.
+	/// </summary>
+	private static SyntaxNode? MatchFunctionDeclaration(
+		BindingContext context, FunctionDeclarationSyntax functionDeclaration, string? ns, FunctionSymbol function)
+	{
+		var baseName = functionDeclaration.Name is "main" or "Main"
+			? "main"
+			: context.GetMangledName(functionDeclaration.Name, ns);
+
+		if (TryResolveParameters(context, functionDeclaration.Parameters) is not { } types)
+			return null;
+
+		var overloadedName = context.GetOverloadedMangledName(baseName, types);
+		if (!string.Equals(overloadedName, function.Name, StringComparison.Ordinal))
+			return null;
+
+		return functionDeclaration;
+	}
+
+	/// <summary>
+	/// Matches an extension declaration's methods and constructors against the symbol, accounting
+	/// for the synthetic receiver pointer that extension methods carry in their mangled name.
+	/// </summary>
+	private static SyntaxNode? MatchExtensionDeclaration(
+		BindingContext context, ExtensionDeclarationSyntax extension, string? ns, FunctionSymbol function)
+	{
+		var extendedType = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
+
+		foreach (var method in extension.Methods)
+		{
+			var baseName = context.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", ns);
+
+			if (extendedType is null)
+				continue;
+
+			if (TryResolveParameters(context, method.Parameters) is not { } types)
+				continue;
+
+			// An associated callable is registered without the synthetic receiver, so
+			// its signature must be compared against the declared parameters only.
+			IReadOnlyList<TypeSymbol> signatureTypes = types;
+
+			if (!method.IsAssociated)
+			{
+				var withReceiver = new List<TypeSymbol>(types.Count + 1)
+				{
+					new PointerTypeSymbol(extendedType, isMutable: false),
+				};
+				withReceiver.AddRange(types);
+				signatureTypes = withReceiver;
+			}
+
+			var overloadedName = context.GetOverloadedMangledName(baseName, signatureTypes);
+			if (string.Equals(overloadedName, function.Name, StringComparison.Ordinal))
+				return method;
+		}
+
+		foreach (var constructor in extension.Constructors)
+		{
+			var baseName = context.GetMangledName(extension.ExtendedTypeName, ns);
+
+			if (TryResolveParameters(context, constructor.Parameters) is not { } parameterTypes)
+				continue;
+
+			var overloadedName = context.GetOverloadedMangledName(baseName, parameterTypes);
+			if (string.Equals(overloadedName, function.Name, StringComparison.Ordinal))
+				return constructor;
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Resolves every declared parameter type in order, returning <see langword="null"/> when any
+	/// parameter type cannot be resolved.
+	/// </summary>
 	private static IReadOnlyList<TypeSymbol>? TryResolveParameters(BindingContext context, IReadOnlyList<ParameterSyntax> parameters)
 	{
 		var types = new List<TypeSymbol>(parameters.Count);
+
 		foreach (var parameter in parameters)
 		{
 			var type = context.ResolveType(context.NormalizeGenericName(parameter.Type));
@@ -893,19 +1209,29 @@ internal static class CompletionService
 		// AST declaration/parameter spans start at the first token rather than at indentation.
 		// Normalize to the physical line start before scanning the immediately preceding /// block.
 		var scan = position;
+
 		while (scan > 0 && source[scan - 1] is not '\r' and not '\n')
+		{
 			scan--;
+		}
 
 		var lines = new Stack<string>();
+
 		while (scan > 0)
 		{
 			var lineEnd = scan;
+
 			while (lineEnd > 0 && source[lineEnd - 1] is '\r' or '\n')
+			{
 				lineEnd--;
+			}
 
 			var lineStart = lineEnd;
+
 			while (lineStart > 0 && source[lineStart - 1] is not '\r' and not '\n')
+			{
 				lineStart--;
+			}
 
 			var line = source[lineStart..lineEnd].Trim();
 			if (line.Length == 0 || !line.StartsWith("///", StringComparison.Ordinal))
@@ -918,12 +1244,21 @@ internal static class CompletionService
 		return lines.Count == 0 ? null : string.Join("\n", lines);
 	}
 
+	/// <summary>
+	/// Returns the final identifier segment of a dot-qualified symbol name without allocating a
+	/// split array for the common unqualified case.
+	/// </summary>
 	private static string LeafKey(string name)
 	{
 		var dot = name.LastIndexOf('.');
+
 		return dot < 0 ? name : name[(dot + 1)..];
 	}
 
+	/// <summary>
+	/// Recovers the source-level callable name shown in completion detail, preferring declaration
+	/// spellings over mangled binder names and stripping the encoded parameter suffix as a fallback.
+	/// </summary>
 	private static string SourceNameOf(BindingContext context, FunctionSymbol function)
 	{
 		// Prefer the compiler-owned source declaration spelling. Extension method symbols contain
@@ -936,18 +1271,27 @@ internal static class CompletionService
 			return constructor.StructName;
 
 		var name = LeafKey(function.Name);
-		var nonThis = function.Parameters.Where(parameter => parameter.Name != "this").ToList();
+		var nonThis = function.Parameters
+			.Where(parameter => parameter.Name != "this")
+			.ToList();
 		var suffix = string.Concat(nonThis.Select(parameter => "_" + MangleTypeName(parameter.Type.Name)));
 		if (suffix.Length == 0)
+		{
 			suffix = "_void";
+		}
 
 		return name.EndsWith(suffix, StringComparison.Ordinal)
 			? name[..^suffix.Length]
 			: name;
 	}
 
-	private static string MangleTypeName(string name) =>
-		name.Replace("<", "_")
+	/// <summary>
+	/// Encodes a type name into the mangled parameter suffix form used by overloaded function symbols.
+	/// </summary>
+	private static string MangleTypeName(string name)
+	{
+		return name
+			.Replace("<", "_")
 			.Replace(">", "_")
 			.Replace("[", "Arr")
 			.Replace("]", "")
@@ -955,7 +1299,12 @@ internal static class CompletionService
 			.Replace(",", "_")
 			.Replace(".", "_")
 			.Replace("*", "Ptr");
+	}
 
+	/// <summary>
+	/// Document length above which aggregate field-name completion first tries the
+	/// declaration-only analysis before falling back to the full analysis.
+	/// </summary>
 	private const int ExplicitAggregateFieldCompletionThreshold = 100_000;
 
 	/// <summary>
@@ -969,23 +1318,30 @@ internal static class CompletionService
 		IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates)? TryDeclarationInitializerQuery(
 		ProjectSnapshot project, DocumentSnapshot doc, int position, CompletionTextContext textContext)
 	{
-		if (doc.Text.Length <= ExplicitAggregateFieldCompletionThreshold
-			|| !textContext.IsAggregateInitializerName
-			|| textContext.IsAggregateInitializerValue
-			|| textContext.IsMemberAccessContext)
-		{
+		if (doc.Text.Length <= ExplicitAggregateFieldCompletionThreshold)
 			return null;
-		}
+
+		if (!textContext.IsAggregateInitializerName)
+			return null;
+
+		if (textContext.IsAggregateInitializerValue)
+			return null;
+
+		if (textContext.IsMemberAccessContext)
+			return null;
 
 		var declarations = project.GetDeclarationAnalysis();
-		if (declarations.BinderContext is not { } binderContext
-			|| !declarations.UnitsByDocument.TryGetValue(doc.Id, out var unit)
-			|| unit is null)
-		{
+		if (declarations.BinderContext is not { } binderContext)
 			return null;
-		}
+
+		if (!declarations.UnitsByDocument.TryGetValue(doc.Id, out var unit))
+			return null;
+
+		if (unit is null)
+			return null;
 
 		Analysis.Completion.CompletionQueryResult result;
+
 		try
 		{
 			result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue: false);
@@ -998,22 +1354,33 @@ internal static class CompletionService
 		}
 
 		if (result.Context != AnalysisContext.Initializer || result.Candidates.Count == 0)
-		{
 			return null;
-		}
 
 		return (declarations, unit, result.Context, result.Candidates);
 	}
 
+	/// <summary>
+	/// Runs the semantic completion query against a resolved binder context and projects the result
+	/// to the context and candidate list consumed by completion assembly.
+	/// </summary>
 	private static (AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates) RunQuery(
 		ICompilerObserver observer, BindingContext binderContext, CompilationUnitSyntax unit, int position, bool inAggregateInitializerValue = false)
 	{
 		// Completion queries derive their request-local resolution data from the immutable
 		// snapshot publication; no process-wide or per-context monitor serializes them.
-		var result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue);
+		var result = CompletionQuery.Compute(
+			binderContext,
+			unit,
+			position,
+			inAggregateInitializerValue);
+
 		return (result.Context, result.Candidates);
 	}
 
+	/// <summary>
+	/// Probes member-shaped recovery texts until one produces a bound member completion query,
+	/// returning the probed analysis and candidates or <see langword="null"/> when none bind.
+	/// </summary>
 	private static (AnalyzedProject Project, AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates)? TryRecoverMemberQuery(
 		ProjectSnapshot project, DocumentSnapshot doc, int position)
 	{
@@ -1034,6 +1401,10 @@ internal static class CompletionService
 		return null;
 	}
 
+	/// <summary>
+	/// Probes aggregate-initializer recovery texts until one produces a bound initializer query,
+	/// returning the probed analysis and candidates or <see langword="null"/> when none bind.
+	/// </summary>
 	private static (AnalyzedProject Project, AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates)? TryRecoverInitializerQuery(
 		ProjectSnapshot project, DocumentSnapshot doc, int position)
 	{
@@ -1054,18 +1425,24 @@ internal static class CompletionService
 		return null;
 	}
 
+	/// <summary>
+	/// Probes unit recovery texts until one yields both a binder context and a compilation unit,
+	/// returning the probed analysis, unit, and adjusted caret position or <see langword="null"/>.
+	/// </summary>
 	private static (AnalyzedProject Project, CompilationUnitSyntax Unit, int Position)? TryRecoverUnit(
 		ProjectSnapshot project, DocumentSnapshot doc, int position)
 	{
 		foreach (var (probeText, probePosition) in CompletionTextContext.GetProbeTexts(doc.Text, position))
 		{
 			var probed = project.WithDocument(doc.Id, SourceText.From(probeText)).GetAnalysis();
-			if (probed.BinderContext is null ||
-				!probed.UnitsByDocument.TryGetValue(doc.Id, out var probedUnit) ||
-				probedUnit is null)
-			{
+			if (probed.BinderContext is null)
 				continue;
-			}
+
+			if (!probed.UnitsByDocument.TryGetValue(doc.Id, out var probedUnit))
+				continue;
+
+			if (probedUnit is null)
+				continue;
 
 			return (probed, probedUnit, probePosition);
 		}
@@ -1073,20 +1450,26 @@ internal static class CompletionService
 		return null;
 	}
 
-	internal static Completion.CompletionKind MapKind(AnalysisKind kind) => kind switch
+	/// <summary>
+	/// Maps an analysis-side completion kind onto the tooling completion kind exposed to clients.
+	/// </summary>
+	internal static Completion.CompletionKind MapKind(AnalysisKind kind)
 	{
-		AnalysisKind.Local => Completion.CompletionKind.Local,
-		AnalysisKind.Parameter => Completion.CompletionKind.Parameter,
-		AnalysisKind.Global => Completion.CompletionKind.Global,
-		AnalysisKind.Function => Completion.CompletionKind.Function,
-		AnalysisKind.Method => Completion.CompletionKind.Method,
-		AnalysisKind.Type => Completion.CompletionKind.Type,
-		AnalysisKind.Namespace => Completion.CompletionKind.Namespace,
-		AnalysisKind.StructField => Completion.CompletionKind.StructField,
-		AnalysisKind.UnionVariant => Completion.CompletionKind.UnionVariant,
-		AnalysisKind.EnumVariant => Completion.CompletionKind.EnumVariant,
-		AnalysisKind.EnumMetadata => Completion.CompletionKind.EnumMetadata,
-		AnalysisKind.ArrayLength => Completion.CompletionKind.ArrayLength,
-		_ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unhandled analysis CompletionKind.")
-	};
+		return kind switch
+		{
+			AnalysisKind.Local => Completion.CompletionKind.Local,
+			AnalysisKind.Parameter => Completion.CompletionKind.Parameter,
+			AnalysisKind.Global => Completion.CompletionKind.Global,
+			AnalysisKind.Function => Completion.CompletionKind.Function,
+			AnalysisKind.Method => Completion.CompletionKind.Method,
+			AnalysisKind.Type => Completion.CompletionKind.Type,
+			AnalysisKind.Namespace => Completion.CompletionKind.Namespace,
+			AnalysisKind.StructField => Completion.CompletionKind.StructField,
+			AnalysisKind.UnionVariant => Completion.CompletionKind.UnionVariant,
+			AnalysisKind.EnumVariant => Completion.CompletionKind.EnumVariant,
+			AnalysisKind.EnumMetadata => Completion.CompletionKind.EnumMetadata,
+			AnalysisKind.ArrayLength => Completion.CompletionKind.ArrayLength,
+			_ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unhandled analysis CompletionKind.")
+		};
+	}
 }

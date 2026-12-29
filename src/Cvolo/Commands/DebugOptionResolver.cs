@@ -17,20 +17,38 @@ namespace Cvolo.Commands;
 /// </remarks>
 internal static class DebugOptionResolver
 {
-	/// <summary>Optimization profile a debug build uses when the caller did not ask for one.</summary>
+	/// <summary>
+	/// Optimization profile a debug build uses when the caller did not ask for one.
+	/// </summary>
 	public const string DebugOptimizationLevel = "O0";
 
 	/// <summary>
 	/// Validates the <c>--debug</c> option combination.
 	/// </summary>
-	/// <param name="debug">Whether <c>--debug</c> / <c>-g</c> was supplied.</param>
-	/// <param name="parseResult">Parse result used to detect whether <c>--optimize</c> was explicit.</param>
-	/// <param name="optOption">The command's <c>--optimize</c> option.</param>
-	/// <param name="optLevel">The optimization level currently resolved from the option.</param>
-	/// <param name="configuration">The normalized build configuration.</param>
-	/// <param name="resolvedOptLevel">The optimization level to compile with.</param>
-	/// <param name="error">A user-facing message when the combination is rejected, otherwise null.</param>
-	/// <returns>True when the combination is usable.</returns>
+	/// <param name="debug">
+	/// Whether <c>--debug</c> / <c>-g</c> was supplied.
+	/// </param>
+	/// <param name="parseResult">
+	/// Parse result used to detect whether <c>--optimize</c> was explicit.
+	/// </param>
+	/// <param name="optOption">
+	/// The command's <c>--optimize</c> option.
+	/// </param>
+	/// <param name="optLevel">
+	/// The optimization level currently resolved from the option.
+	/// </param>
+	/// <param name="configuration">
+	/// The normalized build configuration.
+	/// </param>
+	/// <param name="resolvedOptLevel">
+	/// The optimization level to compile with.
+	/// </param>
+	/// <param name="error">
+	/// A user-facing message when the combination is rejected, otherwise null.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the combination is usable; otherwise <see langword="false"/>.
+	/// </returns>
 	public static bool TryResolve(
 		bool debug,
 		ParseResult parseResult,
@@ -52,7 +70,9 @@ internal static class DebugOptionResolver
 			var requested = NormalizeLevel(optLevel);
 			if (!requested.Equals(DebugOptimizationLevel, StringComparison.Ordinal))
 			{
-				error = $"--debug cannot be combined with -{requested}. Debug builds require -{DebugOptimizationLevel} so line numbers still match the source.";
+				var message = $"--debug cannot be combined with -{requested}. Debug builds require -{DebugOptimizationLevel} so line numbers still match the source.";
+				error = message;
+
 				return false;
 			}
 		}
@@ -63,16 +83,23 @@ internal static class DebugOptionResolver
 
 		if (string.Equals(configuration, BuildOutputLayout.ReleaseConfiguration, StringComparison.OrdinalIgnoreCase))
 		{
-			error = $"--debug cannot be combined with --configuration {BuildOutputLayout.ReleaseConfiguration}. Debug builds require --configuration {BuildOutputLayout.DebugConfiguration}.";
+			var message = $"--debug cannot be combined with --configuration {BuildOutputLayout.ReleaseConfiguration}. Debug builds require --configuration {BuildOutputLayout.DebugConfiguration}.";
+			error = message;
+
 			return false;
 		}
 
 		return true;
 	}
 
-	/// <summary>Formats the rejection as a diagnostic the CLI reports consistently with other errors.</summary>
-	public static void Report(string error) =>
-		Console.Error.WriteLine($"error {DiagnosticIds.DebugOptionConflict}: {error}");
+	/// <summary>
+	/// Formats the rejection as a diagnostic the CLI reports consistently with other errors.
+	/// </summary>
+	public static void Report(string error)
+	{
+		var message = $"error {DiagnosticIds.DebugOptionConflict}: {error}";
+		Console.Error.WriteLine(message);
+	}
 
 	/// <summary>
 	/// Restores the canonical <c>O</c>-prefixed spelling of an optimization level.
@@ -90,7 +117,9 @@ internal static class DebugOptionResolver
 			return DebugOptimizationLevel;
 
 		if (trimmed[0] is 'O' or 'o')
+		{
 			trimmed = trimmed[1..];
+		}
 
 		return trimmed.Length == 0 ? DebugOptimizationLevel : "O" + trimmed;
 	}

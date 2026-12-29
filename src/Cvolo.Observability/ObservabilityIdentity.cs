@@ -37,18 +37,22 @@ public sealed class ObservabilityIdentity
 	/// Source component name: "tooling", "lsp", "compiler", "cli", or "test".
 	/// </summary>
 	public string Emitter { get; }
+
 	/// <summary>
 	/// Logical client session identifier, generated when none was supplied.
 	/// </summary>
 	public string SessionId { get; }
+
 	/// <summary>
 	/// Identifier for this server process launch, generated when none was supplied.
 	/// </summary>
 	public string ServerInstanceId { get; }
+
 	/// <summary>
 	/// Identifier for this emitter or writer run, generated when none was supplied.
 	/// </summary>
 	public string EmitterInstanceId { get; }
+
 	/// <summary>
 	/// Current recording epoch, advanced by effective policy transitions.
 	/// </summary>
@@ -68,6 +72,7 @@ public sealed class ObservabilityIdentity
 		do
 		{
 			previous = Interlocked.Read(ref _recordingEpoch);
+
 			if (newEpoch <= previous)
 				return previous;
 		}

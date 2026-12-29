@@ -14,7 +14,8 @@ public enum ReceiverContract
 	None,
 
 	/// <summary>
-	/// Read-only 'ref this' receiver.</summary>
+	/// Read-only 'ref this' receiver.
+	/// </summary>
 	Ref,
 
 	/// <summary>
@@ -39,6 +40,7 @@ public enum FunctionBindingKind
 	/// this form are instance extension methods and receive a synthetic 'this' parameter.
 	/// </summary>
 	Default,
+
 	/// <summary>
 	/// An associated function written with a leading dot ('.Name'). Called through the owner type
 	/// name (<c>Type.Name(...)</c>), has no synthetic 'this', and has no implicit instance scope.

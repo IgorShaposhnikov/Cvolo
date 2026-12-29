@@ -3,6 +3,9 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Directives;
 
+/// <summary>
+/// A using directive that imports a namespace or declares a namespace alias.
+/// </summary>
 public sealed class UsingDirectiveSyntax(
 	TextSpan span,
 	string namespaceName,
@@ -10,8 +13,19 @@ public sealed class UsingDirectiveSyntax(
 	string? aliasName = null,
 	TextSpan? aliasSpan = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a using directive.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.UsingDirective;
+
+	/// <summary>
+	/// The imported namespace name or alias target.
+	/// </summary>
 	public string NamespaceName { get; } = namespaceName;
+
+	/// <summary>
+	/// True when the directive is written with the expose modifier.
+	/// </summary>
 	public bool IsExposed { get; } = isExposed;
 
 	/// <summary>
@@ -20,7 +34,9 @@ public sealed class UsingDirectiveSyntax(
 	/// </summary>
 	public string? AliasName { get; } = aliasName;
 
-	/// <summary>Span of <see cref="AliasName"/> so tooling can locate the alias identifier itself.</summary>
+	/// <summary>
+	/// Span of <see cref="AliasName"/> so tooling can locate the alias identifier itself.
+	/// </summary>
 	public TextSpan? AliasSpan { get; } = aliasSpan;
 
 	/// <summary>
@@ -29,5 +45,11 @@ public sealed class UsingDirectiveSyntax(
 	/// </summary>
 	public bool IsAlias => AliasName is not null;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [];
+	/// <summary>
+	/// Using directives have no child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [];
+	}
 }

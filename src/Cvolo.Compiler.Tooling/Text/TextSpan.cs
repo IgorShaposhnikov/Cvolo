@@ -10,10 +10,12 @@ public readonly record struct TextSpan
 	/// The zero-based index of the first character of the span.
 	/// </summary>
 	public int Start { get; }
+
 	/// <summary>
 	/// The number of characters in the span.
 	/// </summary>
 	public int Length { get; }
+
 	/// <summary>
 	/// The exclusive index one past the last character of the span.
 	/// </summary>

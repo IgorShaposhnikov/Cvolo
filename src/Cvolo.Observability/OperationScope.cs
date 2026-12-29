@@ -9,7 +9,14 @@ namespace Cvolo.Observability;
 /// </summary>
 internal sealed class OperationScope(CompilerObserver observer, string operationId, OperationStart start) : IOperationScope
 {
+	/// <summary>
+	/// Monotonic timestamp captured when the scope was created.
+	/// </summary>
 	private readonly long _startTimestamp = observer.ClockTimestamp();
+
+	/// <summary>
+	/// Atomic flag marking whether the single terminal event was claimed.
+	/// </summary>
 	private int _completed;
 
 	/// <summary>
@@ -19,6 +26,7 @@ internal sealed class OperationScope(CompilerObserver observer, string operation
 	{
 		get => operationId;
 	}
+
 	/// <summary>
 	/// True after the single terminal event has been claimed by Complete or Dispose.
 	/// </summary>
@@ -132,8 +140,11 @@ internal sealed class OperationScope(CompilerObserver observer, string operation
 		};
 
 		const string startedSuffix = ".started";
+
 		if (startEvent.EndsWith(startedSuffix, StringComparison.Ordinal))
+		{
 			return startEvent[..^startedSuffix.Length] + "." + suffix;
+		}
 
 		return "operation." + suffix;
 	}

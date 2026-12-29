@@ -15,6 +15,7 @@ internal sealed class LabeledBreakCodegenFrame(string label, LLVMBasicBlockRef b
 	/// Source-level label used to resolve a labeled <c>break</c> statement.
 	/// </summary>
 	public string Label { get; } = label;
+
 	/// <summary>
 	/// LLVM block that receives control when the label is broken out of.
 	/// </summary>

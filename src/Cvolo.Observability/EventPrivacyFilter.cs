@@ -24,6 +24,7 @@ internal static class EventPrivacyFilter
 		var attributes = value.Attributes;
 		var safeReason = SafeMachineReason(value.Reason);
 		var safeRpcId = SafeRpcId(value.RpcRequestId);
+
 		if (attributes is null || attributes.Count == 0)
 			return value with { Reason = safeReason, RpcRequestId = safeRpcId };
 
@@ -35,6 +36,7 @@ internal static class EventPrivacyFilter
 			if (IsSensitiveKey(attribute.Key) || IsSensitiveValue(attribute.Value))
 			{
 				omitted++;
+
 				continue;
 			}
 
@@ -107,10 +109,14 @@ internal static class EventPrivacyFilter
 		return rpcRequestId;
 	}
 
-	// The denylist applies to names of data-bearing fields. Values are
-	// independently examined by IsSensitiveValue. Machine-coded fields like
-	// queryContext and tokenCount must remain observable.
-	private static readonly HashSet<string> SensitiveAttributeNames =
+	/// <summary>
+	/// Exact attribute-name denylist for data-bearing fields.
+	/// </summary>
+	/// <remarks>
+	/// Values are independently examined by IsSensitiveValue. Machine-coded fields like
+	/// queryContext and tokenCount must remain observable.
+	/// </remarks>
+	private static readonly HashSet<string> _sensitiveAttributeNames =
 		[
 			with(StringComparer.OrdinalIgnoreCase),
 			"source", "sourceText", "sourceCode", "rawSource", "rawText",
@@ -125,7 +131,10 @@ internal static class EventPrivacyFilter
 			"environment", "environmentVariables",
 		];
 
-	private static readonly string[] SensitiveAttributeSuffixes =
+	/// <summary>
+	/// Dotted attribute-name suffixes denoting nested data-bearing fields.
+	/// </summary>
+	private static readonly string[] _sensitiveAttributeSuffixes =
 	[
 		".source", ".sourceText", ".sourceCode", ".rawText",
 		".content", ".documentText", ".text", ".filePath",
@@ -137,8 +146,10 @@ internal static class EventPrivacyFilter
 		".apiKey", ".commandLine", ".environment",
 	];
 
-	// Ordered security policy data: markers and prefixes are checked without allocation.
-	private static readonly string[] SensitiveValueMarkers =
+	/// <summary>
+	/// Ordered sensitive-value markers checked without allocation.
+	/// </summary>
+	private static readonly string[] _sensitiveValueMarkers =
 	[
 		"file://",
 		"Bearer ",
@@ -148,7 +159,10 @@ internal static class EventPrivacyFilter
 		"sk-",
 	];
 
-	private static readonly string[] AbsolutePathPrefixes =
+	/// <summary>
+	/// Absolute filesystem prefixes treated as sensitive values.
+	/// </summary>
+	private static readonly string[] _absolutePathPrefixes =
 	[
 		"/home/",
 		"/Users/",
@@ -178,13 +192,13 @@ internal static class EventPrivacyFilter
 		// queryContext and tokenCount are safe machine telemetry while
 		// sourceText and accessToken are not. Substring matching broke
 		// completion/classification observability.
-		if (SensitiveAttributeNames.Contains(key))
+		if (_sensitiveAttributeNames.Contains(key))
 			return true;
 
 		// Nested providers may prefix private fields (e.g. inner.exception.message
 		// or transport.rawSource). Only segment boundaries may match, never
 		// a fragment inside a machine counter name.
-		foreach (var suffix in SensitiveAttributeSuffixes)
+		foreach (var suffix in _sensitiveAttributeSuffixes)
 		{
 			if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
 				return true;
@@ -218,7 +232,7 @@ internal static class EventPrivacyFilter
 	/// </summary>
 	private static bool ContainsSensitiveMarker(string value)
 	{
-		foreach (var marker in SensitiveValueMarkers)
+		foreach (var marker in _sensitiveValueMarkers)
 		{
 			if (Contains(value, marker))
 				return true;
@@ -233,7 +247,7 @@ internal static class EventPrivacyFilter
 	/// </summary>
 	private static bool StartsWithAbsolutePathPrefix(string value)
 	{
-		foreach (var prefix in AbsolutePathPrefixes)
+		foreach (var prefix in _absolutePathPrefixes)
 		{
 			if (value.StartsWith(prefix, StringComparison.Ordinal))
 				return true;

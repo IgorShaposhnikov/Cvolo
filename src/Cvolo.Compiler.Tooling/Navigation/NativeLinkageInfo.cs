@@ -9,10 +9,12 @@ public enum NativeLinkageDirection
 	/// The symbol has no resolved native linkage.
 	/// </summary>
 	None,
+
 	/// <summary>
 	/// The symbol is imported from a foreign library.
 	/// </summary>
 	Import,
+
 	/// <summary>
 	/// The symbol is exported to foreign code.
 	/// </summary>

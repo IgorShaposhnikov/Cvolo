@@ -7,10 +7,26 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum NativeInteropKind
 {
+	/// <summary>
+	/// The declaration has no native-interop metadata.
+	/// </summary>
 	None,
+
+	/// <summary>
+	/// The declaration is a native delegate type.
+	/// </summary>
 	NativeDelegate,
+
+	/// <summary>
+	/// The declaration is a raw union type.
+	/// </summary>
 	RawUnion,
+
+	/// <summary>
+	/// The declaration is a foreign global value.
+	/// </summary>
 	ForeignGlobal,
+
 	/// <summary>
 	/// The declaration is exported to foreign code from an <c>expose extern</c> block, together
 	/// with the calling convention the block applies to it.

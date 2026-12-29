@@ -3,8 +3,14 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Expressions;
 
+/// <summary>
+/// A character literal expression holding its Unicode scalar value.
+/// </summary>
 public sealed class CharacterLiteralExpressionSyntax(TextSpan span, int value) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of a character literal expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.CharLiteralExpression;
 
 	/// <summary>
@@ -12,5 +18,11 @@ public sealed class CharacterLiteralExpressionSyntax(TextSpan span, int value) :
 	/// </summary>
 	public int Value { get; } = value;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [];
+	/// <summary>
+	/// Character literals have no child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [];
+	}
 }

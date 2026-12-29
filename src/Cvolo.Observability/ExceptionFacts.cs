@@ -41,7 +41,7 @@ public static class ExceptionFacts
 			depth++;
 		}
 
-		var result = new List<KeyValuePair<string, string>>(3)
+		var facts = new List<KeyValuePair<string, string>>(3)
 		{
 			new("exception.type", types.ToString()),
 			new("exception.message", messages.ToString()),
@@ -49,10 +49,10 @@ public static class ExceptionFacts
 
 		if (stack is not null)
 		{
-			result.Add(new("exception.stack", stack.ToString()));
+			facts.Add(new("exception.stack", stack.ToString()));
 		}
 
-		return result;
+		return facts;
 	}
 
 	/// <summary>

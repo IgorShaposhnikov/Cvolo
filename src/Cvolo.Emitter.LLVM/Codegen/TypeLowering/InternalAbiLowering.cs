@@ -11,11 +11,25 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// </summary>
 internal static class InternalAbiLowering
 {
+	/// <summary>
+	/// Lowers an internal or safe-thunk signature from its semantic return and parameter types.
+	/// </summary>
+	/// <param name="codegen">Active code generation context.</param>
+	/// <param name="returnType">Semantic return type of the callable.</param>
+	/// <param name="parameters">Semantic parameter types of the callable.</param>
+	/// <param name="isThunk">Whether the signature belongs to a safe delegate thunk.</param>
+	/// <returns>
+	/// The LLVM function type for the internal transport.
+	/// </returns>
 	public static LLVMTypeRef Build(CodegenContext codegen, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, bool isThunk = false)
 	{
 		var kind = isThunk ? AbiSignatureKind.SafeDelegateThunk : AbiSignatureKind.Internal;
 		if (!codegen.TryGetAbi(returnType, parameters, kind, null, false, out var plan))
-			throw new InvalidOperationException("Internal signature requires concrete semantic types.");
+		{
+			var failureMessage = "Internal signature requires concrete semantic types.";
+
+			throw new InvalidOperationException(failureMessage);
+		}
 
 		return Build(codegen, plan);
 	}
@@ -29,9 +43,14 @@ internal static class InternalAbiLowering
 	{
 		if (!codegen.SemanticTarget.Equals(plan.Target)
 			|| plan.Kind is not (AbiSignatureKind.Internal or AbiSignatureKind.SafeDelegateThunk))
-			throw new InvalidOperationException("Internal ABI receipt does not match the emission target or transport kind.");
+		{
+			var failureMessage = "Internal ABI receipt does not match the emission target or transport kind.";
+
+			throw new InvalidOperationException(failureMessage);
+		}
 
 		var physicalParameters = new List<LLVMTypeRef>();
+
 		if (plan.HasHiddenContext)
 		{
 			physicalParameters.Add(LLVMTypeRef.CreatePointer(codegen.Int8Type, 0));
@@ -45,12 +64,19 @@ internal static class InternalAbiLowering
 		}
 
 		if (physicalParameters.Count != plan.PhysicalParameterCount)
-			throw new InvalidOperationException("LLVM parameter count disagrees with managed internal ABI signature.");
+		{
+			var failureMessage = "LLVM parameter count disagrees with managed internal ABI signature.";
+
+			throw new InvalidOperationException(failureMessage);
+		}
 
 		var physicalReturn = codegen.Types.Lower(plan.Return.SemanticType);
 		AbiStorageVerifier.VerifyDirectValue(codegen, plan.Return, physicalReturn);
+
 		if (plan.Return.OwnershipState is { } returnState)
+		{
 			physicalReturn = ArrayTransportType(physicalReturn, returnState);
+		}
 
 		return LLVMTypeRef.CreateFunction(physicalReturn, physicalParameters.ToArray());
 	}
@@ -67,6 +93,14 @@ internal static class InternalAbiLowering
 		return LlvmContextTypes.Struct(payload.Context, [payload, ArrayStateType(payload, state)], false);
 	}
 
+	/// <summary>
+	/// Builds the logical per-slot state vector for an owning array transport.
+	/// </summary>
+	/// <param name="payload">Payload array type supplying the LLVM context.</param>
+	/// <param name="plan">Ownership state plan providing the extent.</param>
+	/// <returns>
+	/// The LLVM array type of logical ownership slots.
+	/// </returns>
 	private static LLVMTypeRef ArrayStateType(LLVMTypeRef payload, OwnershipArrayStatePlan plan)
 	{
 		return LLVMTypeRef.CreateArray(payload.Context.Int1Type, checked((uint)plan.Extent));
@@ -83,20 +117,46 @@ internal static class InternalAbiLowering
 			throw new InvalidOperationException("Owning array transport disagrees with the selected internal ABI.");
 	}
 
+	/// <summary>
+	/// Packs payload and ownership-state values into one by-value owning array transport.
+	/// </summary>
+	/// <param name="builder">LLVM builder used for the aggregate operations.</param>
+	/// <param name="plan">Ownership state plan for the array.</param>
+	/// <param name="payload">Payload storage value to embed.</param>
+	/// <param name="state">Logical ownership state value to embed.</param>
+	/// <returns>
+	/// The packed owning array transport value.
+	/// </returns>
 	internal static LLVMValueRef PackArrayOwner(LLVMBuilderRef builder, OwnershipArrayStatePlan plan, LLVMValueRef payload, LLVMValueRef state)
 	{
 		if (!state.TypeOf.Equals(ArrayStateType(payload.TypeOf, plan)))
-			throw new InvalidOperationException("Owning array state has an incorrect logical slot domain.");
+		{
+			var failureMessage = "Owning array state has an incorrect logical slot domain.";
+
+			throw new InvalidOperationException(failureMessage);
+		}
 
 		var transport = LLVMValueRef.CreateConstNull(ArrayTransportType(payload.TypeOf, plan));
 		transport = builder.BuildInsertValue(transport, payload, 0, "owner_payload");
+
 		return builder.BuildInsertValue(transport, state, 1, "owner_state");
 	}
 
+	/// <summary>
+	/// Validates and extracts payload and ownership state from a packed owning array transport.
+	/// </summary>
+	/// <param name="builder">LLVM builder used for the aggregate operations.</param>
+	/// <param name="payloadType">Expected payload array type.</param>
+	/// <param name="plan">Ownership state plan for the array.</param>
+	/// <param name="transport">Packed transport value to extract.</param>
+	/// <returns>
+	/// The extracted payload and ownership state values.
+	/// </returns>
 	internal static (LLVMValueRef Payload, LLVMValueRef State) UnpackArrayOwner(LLVMBuilderRef builder, LLVMTypeRef payloadType,
 		OwnershipArrayStatePlan plan, LLVMValueRef transport)
 	{
 		VerifyArrayOwnerTransport(payloadType, plan, transport);
+
 		return (builder.BuildExtractValue(transport, 0, "owner_payload"), builder.BuildExtractValue(transport, 1, "owner_state"));
 	}
 }

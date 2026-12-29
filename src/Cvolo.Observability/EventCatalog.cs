@@ -39,10 +39,29 @@ public sealed class EventDefinition
 /// </summary>
 public sealed class EventCatalog
 {
+	/// <summary>
+	/// Event definitions keyed by ordinal event code.
+	/// </summary>
 	private readonly Dictionary<string, EventDefinition> _byCode;
+
+	/// <summary>
+	/// Count of violations with unknown event codes.
+	/// </summary>
 	private long _unknownEvents;
+
+	/// <summary>
+	/// Count of violations with unknown outcomes.
+	/// </summary>
 	private long _unknownOutcomes;
+
+	/// <summary>
+	/// Count of violations with unknown reasons.
+	/// </summary>
 	private long _unknownReasons;
+
+	/// <summary>
+	/// Count of violations missing required fields.
+	/// </summary>
 	private long _missingFields;
 
 	/// <summary>
@@ -170,6 +189,7 @@ public sealed class EventCatalog
 		if (!_byCode.TryGetValue(evt.Event, out var definition))
 		{
 			Interlocked.Increment(ref _unknownEvents);
+
 			return;
 		}
 
@@ -188,6 +208,7 @@ public sealed class EventCatalog
 			if (!HasField(evt, required))
 			{
 				Interlocked.Increment(ref _missingFields);
+
 				return;
 			}
 		}
@@ -203,6 +224,7 @@ public sealed class EventCatalog
 		out string? outcome)
 	{
 		outcome = null;
+
 		if (definition.AllowedOutcomes is not { } outcomes)
 			return false;
 
@@ -227,6 +249,7 @@ public sealed class EventCatalog
 		out string? reason)
 	{
 		reason = null;
+
 		if (definition.AllowedReasons is not { } reasons)
 			return false;
 

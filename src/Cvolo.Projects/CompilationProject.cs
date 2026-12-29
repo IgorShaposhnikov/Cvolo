@@ -4,21 +4,82 @@ using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Projects;
 
+/// <summary>
+/// Represents the resolved source inputs and project settings of one Cvolo compilation unit.
+/// </summary>
 public sealed class CompilationProject
 {
+	/// <summary>
+	/// Gets the ordered project source files including any standard-library sources.
+	/// </summary>
 	public IReadOnlyList<string> SourceFiles { get; }
+
+	/// <summary>
+	/// Gets the assembly or executable name configured for the project.
+	/// </summary>
 	public string OutputName { get; }
+
+	/// <summary>
+	/// Gets whether the project produces a shared library rather than an executable.
+	/// </summary>
 	public bool IsShared { get; private set; }
+
+	/// <summary>
+	/// Gets whether strict checking was enabled by the project file.
+	/// </summary>
 	public bool StrictOption { get; }
+
+	/// <summary>
+	/// Gets the full directory that owns the project sources.
+	/// </summary>
 	public string ProjectDirectory { get; }
+
+	/// <summary>
+	/// Gets the project paths merged as references into this compilation.
+	/// </summary>
 	public IReadOnlyList<string> ProjectReferences { get; }
+
+	/// <summary>
+	/// Gets whether the compilation runs without the normal system environment.
+	/// </summary>
 	public bool IsFreestanding { get; }
+
+	/// <summary>
+	/// Gets the System SDK namespaces required by loaded package artifacts.
+	/// </summary>
 	public IReadOnlyList<string> RequiredSystemNamespaces { get; }
+
+	/// <summary>
+	/// Gets SDK namespace mismatches detected while resolving the standard library.
+	/// </summary>
 	public IReadOnlyList<SdkNamespaceMismatch> NamespaceMismatches { get; }
+
+	/// <summary>
+	/// Gets the Base-tier standard-library source files selected for the compilation.
+	/// </summary>
 	public IReadOnlyList<string> BaseSourceFiles { get; }
+
+	/// <summary>
+	/// Gets the remaining system standard-library source files selected for the compilation.
+	/// </summary>
 	public IReadOnlyList<string> SystemSourceFiles { get; }
 
-	private CompilationProject(IReadOnlyList<string> sourceFiles, string outputName, bool isShared, string projectDirectory, bool strictOption = false, IReadOnlyList<string>? projectReferences = null, bool isFreestanding = false, IReadOnlyList<string>? requiredSystemNamespaces = null, IReadOnlyList<SdkNamespaceMismatch>? namespaceMismatches = null, IReadOnlyList<string>? baseSourceFiles = null, IReadOnlyList<string>? systemSourceFiles = null)
+	/// <summary>
+	/// Initializes a compilation project from the already resolved source lists and settings,
+	/// normalizing omitted optional lists to empty collections.
+	/// </summary>
+	private CompilationProject(
+		IReadOnlyList<string> sourceFiles,
+		string outputName,
+		bool isShared,
+		string projectDirectory,
+		bool strictOption = false,
+		IReadOnlyList<string>? projectReferences = null,
+		bool isFreestanding = false,
+		IReadOnlyList<string>? requiredSystemNamespaces = null,
+		IReadOnlyList<SdkNamespaceMismatch>? namespaceMismatches = null,
+		IReadOnlyList<string>? baseSourceFiles = null,
+		IReadOnlyList<string>? systemSourceFiles = null)
 	{
 		SourceFiles = sourceFiles;
 		OutputName = outputName;
@@ -33,7 +94,19 @@ public sealed class CompilationProject
 		SystemSourceFiles = systemSourceFiles ?? [];
 	}
 
-	public static CompilationProject Load(string inputPath, string? compilerBaseDir = null, bool forceShared = false, bool mergeProjectReferences = true, bool includeSystem = true, IReadOnlyDictionary<string, string>? sourceOverrides = null, bool freestanding = false, IReadOnlyList<string>? extraSystemNamespaces = null)
+	/// <summary>
+	/// Loads a project from a directory, project file, or source file, resolving standard-library
+	/// sources and optional package-required system namespaces.
+	/// </summary>
+	public static CompilationProject Load(
+		string inputPath,
+		string? compilerBaseDir = null,
+		bool forceShared = false,
+		bool mergeProjectReferences = true,
+		bool includeSystem = true,
+		IReadOnlyDictionary<string, string>? sourceOverrides = null,
+		bool freestanding = false,
+		IReadOnlyList<string>? extraSystemNamespaces = null)
 	{
 		List<string> sourceFiles = [];
 		var outputName = "main";
@@ -59,6 +132,7 @@ public sealed class CompilationProject
 		// same as passing that project file explicitly, which keeps `cvolo run App`
 		// and `cvolo run App/App.cvlproj` equivalent.
 		string? projectFilePath = null;
+
 		if (inputPath.EndsWith(".cvlproj", StringComparison.OrdinalIgnoreCase) && File.Exists(inputPath))
 		{
 			projectFilePath = Path.GetFullPath(inputPath);
@@ -67,7 +141,12 @@ public sealed class CompilationProject
 		{
 			var candidates = Directory.GetFiles(Path.GetFullPath(inputPath), "*.cvlproj", SearchOption.TopDirectoryOnly);
 			if (candidates.Length > 1)
-				throw new InvalidOperationException($"Multiple .cvlproj files found in '{inputPath}'. Pass the project file explicitly.");
+			{
+				var message = $"Multiple .cvlproj files found in '{inputPath}'. Pass the project file explicitly.";
+
+				throw new InvalidOperationException(message);
+			}
+
 			projectFilePath = candidates.SingleOrDefault();
 		}
 
@@ -79,6 +158,7 @@ public sealed class CompilationProject
 			try
 			{
 				var graph = ProjectGraph.Load(projectFilePath);
+
 				foreach (var node in graph.Nodes)
 				{
 					var isRoot = string.Equals(node.ProjectPath, graph.RootProjectPath, StringComparison.OrdinalIgnoreCase);
@@ -87,12 +167,16 @@ public sealed class CompilationProject
 						foreach (var sourceFile in node.SourceFiles)
 						{
 							if (!sourceFiles.Contains(sourceFile, StringComparer.OrdinalIgnoreCase))
+							{
 								sourceFiles.Add(sourceFile);
+							}
 						}
 					}
 
 					if (!isRoot)
+					{
 						projectReferences.Add(node.ProjectPath);
+					}
 				}
 
 				var xml = XDocument.Load(projectFilePath);
@@ -102,20 +186,30 @@ public sealed class CompilationProject
 				var freestandingValue = xml.Root?.Element("PropertyGroup")?.Element("Freestanding")?.Value;
 
 				if (!string.IsNullOrEmpty(assemblyName))
+				{
 					outputName = assemblyName;
+				}
 				else
+				{
 					outputName = Path.GetFileNameWithoutExtension(projectFilePath);
+				}
 
 				if (outputType == "Library")
+				{
 					isShared = true;
+				}
 
 				if (string.Equals(strictOptionValue, "true", StringComparison.OrdinalIgnoreCase))
+				{
 					strictOption = true;
+				}
 
 				if (string.Equals(freestandingValue, "true", StringComparison.OrdinalIgnoreCase))
+				{
 					projectFreestanding = true;
+				}
 			}
-			catch (Exception ex) when (ex is not FileNotFoundException && ex is not InvalidOperationException)
+			catch (Exception ex) when (ex is not (FileNotFoundException or InvalidOperationException))
 			{
 				outputName = Path.GetFileNameWithoutExtension(projectFilePath);
 			}
@@ -129,17 +223,43 @@ public sealed class CompilationProject
 				.Select(Path.GetFullPath)
 				.ToList();
 			var files = Directory.GetFiles(root, "*.cvl", SearchOption.AllDirectories)
-				.Where(file => !nestedProjectDirectories.Any(projectDirectory =>
-				{
-					var relative = Path.GetRelativePath(projectDirectory, file);
-					return !Path.IsPathRooted(relative)
-						&& relative != ".."
-						&& !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-						&& !relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
-				}))
+				.Where(file => !IsInNestedProject(file))
 				.ToList();
 			sourceFiles.AddRange(files);
 			outputName = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar));
+
+			// <summary>
+			// Checks whether the file belongs to one of the nested projects rather than the
+			// directory being loaded, so nested sources are not merged into the parent.
+			// </summary>
+			bool IsInNestedProject(string file)
+			{
+				return nestedProjectDirectories.Any(projectDirectory => IsUnderDirectory(file, projectDirectory));
+			}
+
+			// <summary>
+			// Checks by relative path whether the file resolves to the directory itself or a
+			// descendant of it, independent of platform path casing.
+			// </summary>
+			bool IsUnderDirectory(string file, string projectDirectory)
+			{
+				var relative = Path.GetRelativePath(projectDirectory, file);
+				if (Path.IsPathRooted(relative))
+					return false;
+
+				if (relative == "..")
+					return false;
+
+				var parentSeparatorPrefix = $"..{Path.DirectorySeparatorChar}";
+				if (relative.StartsWith(parentSeparatorPrefix, StringComparison.Ordinal))
+					return false;
+
+				var alternateParentSeparatorPrefix = $"..{Path.AltDirectorySeparatorChar}";
+				if (relative.StartsWith(alternateParentSeparatorPrefix, StringComparison.Ordinal))
+					return false;
+
+				return true;
+			}
 		}
 		else if (File.Exists(inputPath))
 		{
@@ -154,20 +274,26 @@ public sealed class CompilationProject
 			{
 				var dir = Path.GetDirectoryName(Path.GetFullPath(inputPath))!;
 				var files = Directory.GetFiles(dir, "*.cvl", SearchOption.AllDirectories).ToList();
+
 				foreach (var file in files)
 				{
 					if (!sourceFiles.Contains(file))
+					{
 						sourceFiles.Add(file);
+					}
 				}
 			}
 		}
 		else
 		{
-			throw new FileNotFoundException($"Input path '{inputPath}' not found");
+			var message = $"Input path '{inputPath}' not found";
+
+			throw new FileNotFoundException(message);
 		}
 
 		var effectiveFreestanding = freestanding || projectFreestanding;
 		SdkResolution? sdkResolution = null;
+
 		if (stdLibFullPath is not null && Directory.Exists(stdLibFullPath))
 		{
 			sdkResolution = SdkLibraryResolver.Resolve(stdLibFullPath, sourceFiles, includeSystem && !effectiveFreestanding, sourceOverrides, extraSystemNamespaces);
@@ -177,6 +303,7 @@ public sealed class CompilationProject
 		var seenSourceFiles = new HashSet<string>(
 			OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 		var uniqueSourceFiles = new List<string>(sourceFiles.Count);
+
 		foreach (var sourceFile in sourceFiles)
 		{
 			if (seenSourceFiles.Add(Path.GetFullPath(sourceFile)))
@@ -189,7 +316,9 @@ public sealed class CompilationProject
 
 		if (sourceFiles.Count == 0)
 		{
-			throw new InvalidOperationException($"No Cvolo source files found in '{inputPath}'");
+			var message = $"No Cvolo source files found in '{inputPath}'";
+
+			throw new InvalidOperationException(message);
 		}
 
 		return new CompilationProject(
@@ -206,12 +335,17 @@ public sealed class CompilationProject
 			sdkResolution?.SystemSources);
 	}
 
+	/// <summary>
+	/// Creates a new project directory with a starter project file, geometry source, and main source.
+	/// </summary>
 	public static void CreateNewProject(string projectName)
 	{
 		var projectDir = Path.GetFullPath(projectName);
 		if (Directory.Exists(projectDir))
 		{
-			throw new InvalidOperationException($"Directory '{projectName}' already exists");
+			var message = $"Directory '{projectName}' already exists";
+
+			throw new InvalidOperationException(message);
 		}
 
 		Directory.CreateDirectory(projectDir);
@@ -262,6 +396,9 @@ int main() {
 		Console.WriteLine($"To compile: dotnet run --project src/Cvolo -- {projectName}/{projectName}.cvlproj");
 	}
 
+	/// <summary>
+	/// Checks whether a path resolves to the given root directory or to a descendant below it.
+	/// </summary>
 	private static bool IsPathUnder(string path, string root)
 	{
 		var fullPath = Path.GetFullPath(path);
@@ -273,12 +410,18 @@ int main() {
 		var rootWithSeparator = fullRoot.EndsWith(Path.DirectorySeparatorChar)
 			? fullRoot
 			: fullRoot + Path.DirectorySeparatorChar;
+
 		return fullPath.StartsWith(rootWithSeparator, comparison);
 	}
 
+	/// <summary>
+	/// Walks upward from the starting directory and returns the nearest standard-library tree,
+	/// or <see langword="null"/> when none is found.
+	/// </summary>
 	private static string? FindStandardLibraryPath(string startDir)
 	{
 		var dir = new DirectoryInfo(startDir);
+
 		while (dir != null)
 		{
 			var libPath = Path.Combine(dir.FullName, "libraries");
@@ -288,9 +431,7 @@ int main() {
 			// selects and the only tier that is guaranteed complete. An arbitrary project-owned
 			// "libraries" folder therefore never shadows the SDK.
 			if (Directory.Exists(libPath) && IsStandardLibraryTree(libPath))
-			{
 				return libPath;
-			}
 
 			dir = dir.Parent;
 		}
@@ -313,19 +454,30 @@ int main() {
 		foreach (var moduleDirectory in Directory.EnumerateDirectories(libraryRoot))
 		{
 			var name = Path.GetFileName(moduleDirectory);
-			if (!string.Equals(name, "Base", StringComparison.Ordinal) &&
-				!name.StartsWith("Base.", StringComparison.Ordinal))
-			{
+			if (!IsBaseTierModuleDirectoryName(name))
 				continue;
-			}
 
-			if (Directory.EnumerateFiles(moduleDirectory, "*.cvl", SearchOption.AllDirectories).Any() ||
-				Directory.EnumerateFiles(moduleDirectory, "*.cv", SearchOption.AllDirectories).Any())
-			{
+			var hasCvlSources = Directory.EnumerateFiles(moduleDirectory, "*.cvl", SearchOption.AllDirectories).Any();
+			if (hasCvlSources)
 				return true;
-			}
+
+			var hasCvSources = Directory.EnumerateFiles(moduleDirectory, "*.cv", SearchOption.AllDirectories).Any();
+			if (hasCvSources)
+				return true;
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Checks whether a module directory name belongs to the Base tier, either exactly
+	/// <c>Base</c> or a dotted variant such as <c>Base.*</c>.
+	/// </summary>
+	private static bool IsBaseTierModuleDirectoryName(string name)
+	{
+		if (string.Equals(name, "Base", StringComparison.Ordinal))
+			return true;
+
+		return name.StartsWith("Base.", StringComparison.Ordinal);
 	}
 }

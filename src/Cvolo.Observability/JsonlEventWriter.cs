@@ -11,22 +11,84 @@ namespace Cvolo.Observability;
 /// </summary>
 public sealed class JsonlEventWriter : IDisposable
 {
+	/// <summary>
+	/// Queue drained by the background writer loop.
+	/// </summary>
 	private readonly BoundedEventQueue _queue;
+
+	/// <summary>
+	/// Identity stamped into serialized events.
+	/// </summary>
 	private readonly ObservabilityIdentity _identity;
+
+	/// <summary>
+	/// Clock supplying event timestamps and rotation timing.
+	/// </summary>
 	private readonly IObservabilityClock _clock;
+
+	/// <summary>
+	/// Writer configuration including output path and retention limits.
+	/// </summary>
 	private readonly ObservabilityOptions _options;
+
+	/// <summary>
+	/// Gate protecting stream, batch, and degradation state.
+	/// </summary>
 	private readonly Lock _gate = new();
+
+	/// <summary>
+	/// Reusable event batch buffer protected by the writer gate.
+	/// </summary>
 	private readonly List<StampedEvent> _batch;
+
+	/// <summary>
+	/// Cancellation source requesting background loop shutdown.
+	/// </summary>
 	private readonly CancellationTokenSource _shutdown = new();
+
+	/// <summary>
+	/// Background drain task running for the writer lifetime.
+	/// </summary>
 	private readonly Task _loop;
+
+	/// <summary>
+	/// Configured output file path, or null for collector-only mode.
+	/// </summary>
 	private readonly string? _path;
 
+	/// <summary>
+	/// Currently open append stream.
+	/// </summary>
 	private Stream? _stream;
+
+	/// <summary>
+	/// Byte length of the active file used for rotation checks.
+	/// </summary>
 	private long _currentFileBytes;
+
+	/// <summary>
+	/// Count of lines durably handed to the stream.
+	/// </summary>
 	private long _writtenLines;
+
+	/// <summary>
+	/// Highest durable producer sequence recorded at the last flush.
+	/// </summary>
 	private long _lastDurableSequence = -1;
+
+	/// <summary>
+	/// Count of events lost during writer operations.
+	/// </summary>
 	private long _writerLost;
+
+	/// <summary>
+	/// First degradation reason observed, or null while healthy.
+	/// </summary>
 	private string? _degradedReason;
+
+	/// <summary>
+	/// Whether the writer has been stopped by disposal.
+	/// </summary>
 	private bool _stopped;
 
 	/// <summary>
@@ -94,6 +156,7 @@ public sealed class JsonlEventWriter : IDisposable
 	{
 		get => Interlocked.Read(ref _writtenLines);
 	}
+
 	/// <summary>
 	/// Highest producer sequence known durably written at the flush checkpoint; -1 when none.
 	/// </summary>
@@ -101,6 +164,7 @@ public sealed class JsonlEventWriter : IDisposable
 	{
 		get => Interlocked.Read(ref _lastDurableSequence);
 	}
+
 	/// <summary>
 	/// Writer-level event loss due to IO failures.
 	/// </summary>
@@ -108,10 +172,12 @@ public sealed class JsonlEventWriter : IDisposable
 	{
 		get => Interlocked.Read(ref _writerLost);
 	}
+
 	/// <summary>
 	/// Whether an open, write, flush, or rotation failure placed the writer in degraded mode.
 	/// </summary>
 	public bool IsDegraded { get; private set; }
+
 	/// <summary>
 	/// First degradation reason code recorded for diagnostics, or null while healthy.
 	/// </summary>
@@ -125,6 +191,7 @@ public sealed class JsonlEventWriter : IDisposable
 			}
 		}
 	}
+
 	/// <summary>
 	/// True when the trace cannot claim completeness: queue drops, writer loss, or
 	/// undrained events at shutdown — never claim replay_complete otherwise.
@@ -160,6 +227,7 @@ public sealed class JsonlEventWriter : IDisposable
 	public void Dispose()
 	{
 		_shutdown.Cancel();
+
 		try
 		{
 			_loop.Wait(_options.ShutdownFlushDeadline);
@@ -260,13 +328,16 @@ public sealed class JsonlEventWriter : IDisposable
 		// Collector-only mode: consume so the queue stays bounded and count nothing as durable.
 		var consumed = 0;
 		_batch.Clear();
+
 		while (maxRounds > 0)
 		{
 			maxRounds--;
+
 			if (_queue.Drain(_options.WriteBatchSize, _batch) == 0)
 				break;
 
 			consumed += _batch.Count;
+
 			foreach (var evt in _batch)
 			{
 				Interlocked.Exchange(ref _lastDurableSequence, Math.Max(LastDurableProducerSequence, evt.ProducerSequence));
@@ -289,6 +360,7 @@ public sealed class JsonlEventWriter : IDisposable
 	{
 		var deadline = within is { } window ? DateTime.UtcNow + window : (DateTime?)null;
 		var total = 0;
+
 		for (var round = 0; round < maxRounds; round++)
 		{
 			// flush deadline reached: remaining events stay queued, so ReplayIncomplete stays true
@@ -400,6 +472,7 @@ public sealed class JsonlEventWriter : IDisposable
 		CloseStream();
 
 		var basePath = _path!;
+
 		for (var index = GetHighestRotationIndex(basePath); index >= 1; index--)
 		{
 			var source = RotationPath(basePath, index);
@@ -411,6 +484,7 @@ public sealed class JsonlEventWriter : IDisposable
 			{
 				// retention limit reached
 				File.Delete(source);
+
 				continue;
 			}
 
@@ -468,6 +542,7 @@ public sealed class JsonlEventWriter : IDisposable
 	{
 		long total = 0;
 		var basePath = _path!;
+
 		try
 		{
 			if (File.Exists(basePath))
@@ -509,6 +584,7 @@ public sealed class JsonlEventWriter : IDisposable
 		var highest = 0;
 		var directory = Path.GetDirectoryName(basePath);
 		var name = Path.GetFileName(basePath);
+
 		if (string.IsNullOrEmpty(directory))
 		{
 			directory = ".";

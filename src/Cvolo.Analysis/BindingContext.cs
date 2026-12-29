@@ -408,7 +408,7 @@ public sealed partial class BindingContext
 	// resource guard (not a language nesting limit): finite nesting is a handful of
 	// levels, while an expanding pointee/body chain materializes a fresh specialization
 	// at every level and must stop with a diagnostic instead of exhausting the stack.
-	private const int _maxGenericDemandDepth = 32;
+	private const int MaxGenericDemandDepth = 32;
 	private int _genericDemandDepth;
 	private string? _genericDemandRoot;
 	private bool _genericDemandRootRejected;
@@ -434,46 +434,12 @@ public sealed partial class BindingContext
 	public Dictionary<FunctionDeclarationSyntax, FunctionSymbol> DeclaredFunctionSymbols { get; } = [];
 
 	/// <summary>
-	/// Synthesized `array.IsLive(index)` queries bound during validation. The emitter lowers the
-	/// runtime flag load directly; the ownership analyzer uses these bindings to add an exact,
-	/// invalidatable true-edge proof for the queried element.
-	/// </summary>
-
-	/// <summary>
-	/// The closed set of captured direct array loans selected by safety
-	/// analysis. Consumers must compare the original evaluated indices.
-	/// </summary>
-
-	/// <summary>
 	/// Records whether the storage named by a source borrow expression was
 	/// writable. Call argument conversion uses this to admit a readonly borrow
 	/// spelling of mutable storage for a mutable reference parameter without
 	/// promoting borrows of readonly storage.
 	/// </summary>
 	internal Dictionary<BorrowExpressionSyntax, bool> BorrowedStorageMutability { get; } = new(ReferenceEqualityComparer.Instance);
-
-	/// <summary>
-	/// Ownership-consuming reads from runtime-selected elements of tracked local fixed arrays,
-	/// keyed by the source index expression so emission can clear the exact selected element flag
-	/// after the payload load.
-	/// </summary>
-
-	/// <summary>
-	/// Canonical formatting operations bound for formatting-context calls (Console.Write/WriteLine
-	/// falls back and formatter.Write values with no applicable ordinary overload). Populated by
-	/// validation; the emitter consumes these descriptors instead of re-running conformance checks.
-	/// </summary>
-
-	/// <summary>
-	/// Bound formatter-directed interpolations for <c>formatter.Write($"...")</c> calls. The
-	/// interpolation is never materialized as a string; the emitter writes literal segments and
-	/// per-segment formatting operations straight to the target formatter.
-	/// </summary>
-
-	/// <summary>
-	/// Exact receiver selected during canonical formatter classification.
-	/// The legacy adapter consumes the selected storage instead of resolving a dotted name.
-	/// </summary>
 
 	/// <summary>
 	/// Projects the selected receiver into the existing physical storage adapter.
@@ -487,29 +453,12 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Final canonical binary-expression bindings for this semantic binding context. Source entries are
-	/// populated by validation after declaration/header registration is complete; post-binding compiler
-	/// synthesized nodes are registered explicitly. Successful and failed source bindings are retained
-	/// so later consumers never repeat operator resolution.
-	/// </summary>
-
-	/// <summary>
-	/// Selected nonidentity numeric conversions at declaration, store and
-	/// return boundaries. The boundary, not a shared operand node, owns the conversion.
-	/// </summary>
-
-	/// <summary>
 	/// Returns the numeric conversion selected during binding for the given value boundary.
 	/// </summary>
 	public bool TryGetResolvedValueConversion(SyntaxNode boundary, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BinaryOperandConversion? conversion)
 	{
 		return Facts.ValueConversions.TryGetValue(boundary, out conversion);
 	}
-
-	/// <summary>
-	/// Selected builtin scalar unary operations from ordinary validation.
-	/// Unsupported forms and user-defined operators have no scalar entry.
-	/// </summary>
 
 	/// <summary>
 	/// Selected explicit cast result types (numeric, enum, reference and raw-pointer
@@ -522,110 +471,6 @@ public sealed partial class BindingContext
 	/// initializers whose element type is supplied by the declaration target.
 	/// </summary>
 	internal Dictionary<ArrayInitializationExpressionSyntax, TypeSymbol> BoundArrayInitializerTypes { get; } = new(ReferenceEqualityComparer.Instance);
-
-	/// <summary>
-	/// Selected callable/evidence state for unary operator overloads.
-	/// </summary>
-
-	/// <summary>
-	/// Nominal enum conversions and masked complement selected by validation.
-	/// </summary>
-
-	/// <summary>
-	/// Selected raw data address, dereference and non-owning cast types.
-	/// Destructive handle extraction is not represented by these facts.
-	/// </summary>
-
-	/// <summary>
-	/// Selected inline assembly result and operand types in written order.
-	/// Only successful validation publishes this revision-local descriptor.
-	/// </summary>
-
-	/// <summary>
-	/// Selected logical field slots reached through the enclosing receiver.
-	/// Both lifted identifiers and explicit this accesses retain the same slot.
-	/// </summary>
-
-	/// <summary>
-	/// Exact global and aggregate projections selected by ordinary binding.
-	/// Finite replay already restores its equivalent field and array facts.
-	/// These syntax indexes are current-revision inputs, never frozen HIR.
-	/// </summary>
-
-	/// <summary>
-	/// Logical tagged payload projections and selected overlapping field slots. The use of a
-	/// tagged projection determines its active-variant obligation; overlapping slots carry none.
-	/// </summary>
-
-	/// <summary>
-	/// Exact variant selected during validation of a canonical Option or
-	/// attributed Result literal. This adapter is revision-local.
-	/// </summary>
-
-	/// <summary>
-	/// Selected initialization field of untagged storage.
-	/// </summary>
-
-	/// <summary>
-	/// Fully selected non-owning struct literal slots from ordinary binding,
-	/// in written evaluation order. Reusable aggregate queries retain their own facts.
-	/// </summary>
-
-	/// <summary>
-	/// Fully selected resource literal slots, in written evaluation order.
-	/// </summary>
-
-	/// <summary>
-	/// Selected scoped enum constants, retaining the declaration slot even
-	/// when several variants share the same numeric representation.
-	/// </summary>
-
-	/// <summary>
-	/// Unqualified enum variants lifted into an enum extension body.
-	/// </summary>
-
-	/// <summary>
-	/// Selected enum type metadata members folded by the HIR builder.
-	/// </summary>
-
-	/// <summary>
-	/// Validated switch subject and case selections. Null ordinal denotes
-	/// the default arm; a payload binding retains its selected type.
-	/// </summary>
-
-	/// <summary>
-	/// Selected tagged-union variant test without a promoted binding.
-	/// </summary>
-
-	/// <summary>
-	/// Semantic ownership decisions for assignments whose destination may contain an owned
-	/// resource-move value, keyed by the assignment (<c>=</c>) syntax node. Populated by the
-	/// ownership pass and consumed by code generation, which must never rediscover ownership
-	/// legality, cleanup plans, or overlap.
-	/// </summary>
-
-	/// <summary>
-	/// Assignment expressions that rebind a borrowed 'ref'/'refvar' local to another reference
-	/// (a pointer reassignment) rather than writing through the reference. The emitter stores the
-	/// new pointer into the reference slot for these; all other reference-typed assignments write
-	/// the referent value.
-	/// </summary>
-
-	/// <summary>
-	/// Source move paths for local declarations whose initializer transfers ownership out of an
-	/// owned projection (e.g. <c>var Resource x = pair.First;</c>). Keyed by declaration syntax.
-	/// Projection-aware cleanup consults these so the moved-from field is not destroyed twice.
-	/// </summary>
-
-	/// <summary>
-	/// Whole-storage transfers selected at consuming expression sites.
-	/// Projection moves keep their existing separate legacy descriptors.
-	/// </summary>
-
-	/// <summary>
-	/// Conditional array results selected at an approved direct-owner
-	/// boundary. The chosen arm supplies both payload and logical state.
-	/// </summary>
 
 	/// <summary>
 	/// Returns the selected conditional array transport, not a newly
@@ -649,11 +494,6 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Selected stable consuming reads through destructor-free struct fields
-	/// or a direct fixed resource-array element. Ownership validates the source path.
-	/// </summary>
-
-	/// <summary>
 	/// Returns the ownership analyzer's selected whole-local transfer at
 	/// an expression site. An absent selection is not permission to move.
 	/// </summary>
@@ -668,7 +508,7 @@ public sealed partial class BindingContext
 	/// the published body before using its selection. Missing plans do not
 	/// authorize changing the legacy escape behavior of unrepresented forms.
 	/// </summary>
-	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> DirectHeapReturnPlans { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> DirectHeapReturnPlans { get; } = [with(ReferenceEqualityComparer.Instance)];
 
 	/// <summary>
 	/// Returns the heap-return plan published for a function, or null when none was verified.
@@ -686,41 +526,6 @@ public sealed partial class BindingContext
 	{
 		return Facts.OwnedProjectionMoves.GetValueOrDefault(expression);
 	}
-
-	/// <summary>
-	/// Canonical fallback (<c>??</c>) expression bindings, keyed by syntax node. Populated by
-	/// validation once declaration registration is complete. Tooling and code generation read these
-	/// descriptors so the runtime lowering, the result type and the diagnostics all agree on one
-	/// resolution instead of each re-deriving the Option shape from source syntax.
-	/// </summary>
-
-	/// <summary>
-	/// Records the verdict for each context-typed <c>Option.None</c> member access, keyed by the
-	/// expression node. A present entry with a <see langword="null"/> value is a diagnosed failure,
-	/// not an absent binding: <c>GetType</c> re-enters member-access validation from whichever path
-	/// asks for the type first, so caching both outcomes is what keeps the diagnostic from being
-	/// reported twice and keeps a second, less-informed query from overturning the first verdict.
-	/// </summary>
-
-	/// <summary>
-	/// Optional chaining expressions (<c>receiver?.member</c>) that have been resolved. Validation,
-	/// tooling and codegen read the descriptor from here instead of re-deriving Option semantics
-	/// from the syntax tree.
-	/// </summary>
-
-	/// <summary>
-	/// Compile-time layout constants folded for <c>sizeof</c>/<c>alignof</c>/<c>offsetof</c>,
-	/// keyed by the operator expression node, consumed by LLVM emission and global/array
-	/// constant evaluation.
-	/// </summary>
-
-	/// <summary>
-	/// Validated nameof results. The operand is not a runtime evaluation.
-	/// </summary>
-
-	/// <summary>
-	/// The selected descriptor, subject and constant payload of each checked typeof.
-	/// </summary>
 
 	/// <summary>
 	/// Supplies the immutable bound descriptor payload to physical lowering.
@@ -806,32 +611,6 @@ public sealed partial class BindingContext
 
 		throw new InvalidOperationException("No concrete enum metadata constant is available for emission.");
 	}
-
-	/// <summary>
-	/// Lambda expressions bound against an expected delegate type (Â§4/Â§5).
-	/// Keyed by the lambda AST node so the safety pass and code generator can find them.
-	/// </summary>
-
-	/// <summary>
-	/// Call expressions that resolve to a delegate value invocation (h(42), obj.Handler(42)).
-	/// Parallel to <see cref="Facts.Calls"/> which only holds function-symbol calls.
-	/// </summary>
-
-	/// <summary>
-	/// The dotted value path that actually holds the delegate value behind each entry of
-	/// <see cref="Facts.DelegateCalls"/>, for example <c>state.Dispatch.Callback</c>.
-	/// </summary>
-	/// <remarks>
-	/// This is the semantic counterpart of the synthesized <c>Delegate.Invoke</c> member: the emitter
-	/// walks this path to find the storage slot instead of re-deriving it from the written callee,
-	/// which keeps <c>handler.Invoke(42)</c> and <c>handler(42)</c> on one code path while still
-	/// preferring a real delegate-valued member that happens to be spelled <c>Invoke</c>.
-	/// </remarks>
-
-	/// <summary>
-	/// Function/method-group conversions against a target delegate (Â§22):
-	/// expression â†’ resolved FunctionSymbol that was selected for the conversion.
-	/// </summary>
 
 	/// <summary>
 	/// Target-typed native function-address expressions (<c>&amp;Function</c>). The selected
@@ -1457,11 +1236,6 @@ public sealed partial class BindingContext
 	public Dictionary<DefaultExpressionSyntax, TypeSymbol> ContextualDefaultTypes { get; } = [];
 
 	/// <summary>
-	/// Successful defaultability verdicts for concrete source expressions.
-	/// The formation context belongs to this exact occurrence.
-	/// </summary>
-
-	/// <summary>
 	/// The package that owns each packaged unit. A package contributes two kinds of unit - the API
 	/// stub that declares its public types and the template source that carries their bodies - and
 	/// both belong to the same package, which is what lets a rule such as operator ownership
@@ -1718,7 +1492,7 @@ public sealed partial class BindingContext
 	/// Populated by the declaration pass; see <see cref="Passes.Declaration.NamespaceAliasValidator"/>.
 	/// </summary>
 	public Dictionary<CompilationContext, Dictionary<string, UsingDirectiveSyntax>> NamespaceAliases { get; } =
-		new(ReferenceEqualityComparer.Instance);
+		[with(ReferenceEqualityComparer.Instance)];
 
 	/// <summary>
 	/// Returns the namespace aliases visible in <paramref name="unit"/>, merging the file-level
@@ -1984,7 +1758,7 @@ public sealed partial class BindingContext
 
 		_genericDemandDepth++;
 
-		if (_genericDemandDepth <= _maxGenericDemandDepth)
+		if (_genericDemandDepth <= MaxGenericDemandDepth)
 			return true;
 
 		_genericDemandDepth--;
@@ -2793,22 +2567,18 @@ public sealed partial class BindingContext
 		/// A raw unmanaged pointer type.
 		/// </summary>
 		RawPointer,
-
 		/// <summary>
 		/// An immutable reference type.
 		/// </summary>
 		Reference,
-
 		/// <summary>
 		/// A mutable reference type.
 		/// </summary>
 		MutableReference,
-
 		/// <summary>
 		/// A fixed-size array type.
 		/// </summary>
 		Array,
-
 		/// <summary>
 		/// A dynamic slice type.
 		/// </summary>
@@ -2872,7 +2642,7 @@ public sealed partial class BindingContext
 		var environment = CurrentResolution;
 		var local = environment.Namespace is null ? null : GetMangledName(name, environment.Namespace);
 		var imports = environment.DeclaringUnit is null
-			? Array.Empty<string>()
+			? []
 			: environment.Imports
 				.Select(namespaceName => GetMangledName(name, namespaceName))
 				.ToArray();
@@ -3867,7 +3637,7 @@ public sealed partial class BindingContext
 		var placeholder = new DelegateTypeSymbol(
 			instName,
 			TypeSymbol.Void,
-			Array.Empty<ParameterSymbol>(),
+			[],
 			templateDecl.GenericParameters,
 			typeArgs,
 			templateDecl.IsNative,
@@ -4274,9 +4044,7 @@ public sealed partial class BindingContext
 				NormalizeGenericName(parameters));
 		}
 
-		return GetEffectiveInterfaceMembers(iface)
-			.Select(ProjectSignature)
-			.ToList();
+		return [.. GetEffectiveInterfaceMembers(iface).Select(ProjectSignature)];
 	}
 
 	/// <summary>
@@ -5522,9 +5290,7 @@ public sealed partial class BindingContext
 	{
 		var names = key.MemberName is null
 			? query.Read(MemberInventory(key)).Names
-			: key.Prefixes.Names
-				.Select(prefix => $"{prefix}.{key.MemberName}")
-				.ToArray();
+			: [.. key.Prefixes.Names.Select(prefix => $"{prefix}.{key.MemberName}")];
 		var visible = new List<string>();
 
 		foreach (var name in names)
@@ -5589,7 +5355,7 @@ public sealed partial class BindingContext
 		var currentNamespace = unit?.NamespaceDeclaration?.Name;
 
 		IEnumerable<string> candidates = writtenName.Contains('.')
-			? new[] { writtenName }
+			? [writtenName]
 			: BuildLookupCandidates(writtenName, currentNamespace, unit);
 
 		foreach (var candidate in candidates)

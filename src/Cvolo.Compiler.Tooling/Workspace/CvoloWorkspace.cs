@@ -14,6 +14,9 @@ public sealed class CvoloWorkspace
 	private int _nextProjectId;
 	private int _nextDocumentId;
 
+	/// <summary>
+	/// Creates a workspace session bound to one observer instance.
+	/// </summary>
 	private CvoloWorkspace(ICompilerObserver observer)
 	{
 		Observer = observer;
@@ -35,6 +38,7 @@ public sealed class CvoloWorkspace
 	public static CvoloWorkspace Create(ICompilerObserver observer)
 	{
 		ArgumentNullException.ThrowIfNull(observer);
+
 		return new(observer);
 	}
 
@@ -71,6 +75,7 @@ public sealed class CvoloWorkspace
 	internal CvoloProject OpenProject(string projectPath, IReadOnlyList<string> libraryPaths, object packageCache)
 	{
 		ArgumentNullException.ThrowIfNull(packageCache);
+
 		return OpenProjectCore(projectPath, libraryPaths, packageCache);
 	}
 
@@ -89,7 +94,7 @@ public sealed class CvoloWorkspace
 		var projectId = AllocateProjectId();
 		var documents = new Dictionary<DocumentId, DocumentSnapshot>(sources.Count);
 
-		foreach (PackageSourceDocument source in sources)
+		foreach (var source in sources)
 		{
 			var documentId = AllocateDocumentId();
 			documents[documentId] = new DocumentSnapshot(documentId, source.FilePath, SourceText.From(source.Source), null);
@@ -122,6 +127,9 @@ public sealed class CvoloWorkspace
 		return ToolingCaptureService.Build(this, capture, priorProject, cancellation);
 	}
 
+	/// <summary>
+	/// Validates the inputs and discovers the documents and external units of the opened project.
+	/// </summary>
 	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, object? packageCache)
 	{
 		ArgumentNullException.ThrowIfNull(projectPath);
@@ -134,20 +142,34 @@ public sealed class CvoloWorkspace
 			AllocateDocumentId,
 			libraryPaths,
 			packageCache);
-		var snapshot = ProjectSnapshot.CreateOwned(projectId, documents, externalUnits, packageSources, baseSourceFiles, observer: Observer);
+		var snapshot = ProjectSnapshot.CreateOwned(
+			projectId,
+			documents,
+			externalUnits,
+			packageSources,
+			baseSourceFiles,
+			observer: Observer);
 
 		return new CvoloProject(this, projectId, absolutePath, snapshot, libraryPaths, packageCache);
 	}
 
+	/// <summary>
+	/// Allocates the next project identifier unique within this workspace session.
+	/// </summary>
 	internal ProjectId AllocateProjectId()
 	{
 		var id = new ProjectId(_sessionId, _nextProjectId++);
+
 		return id;
 	}
 
+	/// <summary>
+	/// Allocates the next document identifier unique within this workspace session.
+	/// </summary>
 	internal DocumentId AllocateDocumentId()
 	{
 		var id = new DocumentId(_sessionId, _nextDocumentId++);
+
 		return id;
 	}
 }

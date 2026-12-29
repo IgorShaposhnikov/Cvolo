@@ -4,6 +4,24 @@ namespace Cvolo.Packaging;
 /// A retained producer runtime hook requirement serialized with a target slice.
 /// It records demand only and never contains a selected application provider.
 /// </summary>
+/// <param name="Family">
+/// Runtime hook family name recorded by the producer.
+/// </param>
+/// <param name="ContractRevision">
+/// Revision of the hook contract shape.
+/// </param>
+/// <param name="SignatureAbiKey">
+/// Canonical ABI signature key of the hook contract.
+/// </param>
+/// <param name="TargetCompatibility">
+/// Target triple and pointer width the requirement was recorded for.
+/// </param>
+/// <param name="OriginBodyOrArtifact">
+/// Origin body or artifact that retained the requirement.
+/// </param>
+/// <param name="RequiredSymbolIdentity">
+/// Canonical symbol identity the final binding must resolve.
+/// </param>
 public sealed record PackageRuntimeRequirement(
 	string Family,
 	int ContractRevision,
@@ -36,27 +54,53 @@ public sealed record PackageRuntimeRequirement(
 	/// Compares all persisted fields including the canonical hook imports
 	/// and type identity lists by sequence.
 	/// </summary>
+	/// <param name="other">
+	/// Requirement record to compare against this instance.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when every persisted field and list sequence matches; otherwise <see langword="false"/>.
+	/// </returns>
 	public bool Equals(PackageRuntimeRequirement? other)
 	{
 		if (other is null)
 			return false;
-		return RecordVersion == other.RecordVersion
-			&& LayoutRevision == other.LayoutRevision
-			&& string.Equals(Family, other.Family, StringComparison.Ordinal)
-			&& ContractRevision == other.ContractRevision
-			&& string.Equals(SignatureAbiKey, other.SignatureAbiKey, StringComparison.Ordinal)
-			&& string.Equals(TargetCompatibility, other.TargetCompatibility, StringComparison.Ordinal)
-			&& string.Equals(OriginBodyOrArtifact, other.OriginBodyOrArtifact, StringComparison.Ordinal)
-			&& string.Equals(RequiredSymbolIdentity, other.RequiredSymbolIdentity, StringComparison.Ordinal)
-			&& (RequiredHookImports is null ? other.RequiredHookImports is null
-				: other.RequiredHookImports is not null && RequiredHookImports.SequenceEqual(other.RequiredHookImports, StringComparer.Ordinal))
-			&& (RequiredTypeIdentities is null ? other.RequiredTypeIdentities is null
-				: other.RequiredTypeIdentities is not null && RequiredTypeIdentities.SequenceEqual(other.RequiredTypeIdentities, StringComparer.Ordinal));
+
+		if (RecordVersion != other.RecordVersion)
+			return false;
+
+		if (LayoutRevision != other.LayoutRevision)
+			return false;
+
+		if (!string.Equals(Family, other.Family, StringComparison.Ordinal))
+			return false;
+
+		if (ContractRevision != other.ContractRevision)
+			return false;
+
+		if (!string.Equals(SignatureAbiKey, other.SignatureAbiKey, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(TargetCompatibility, other.TargetCompatibility, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(OriginBodyOrArtifact, other.OriginBodyOrArtifact, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(RequiredSymbolIdentity, other.RequiredSymbolIdentity, StringComparison.Ordinal))
+			return false;
+
+		if (!AreSequencesEqual(RequiredHookImports, other.RequiredHookImports))
+			return false;
+
+		return AreSequencesEqual(RequiredTypeIdentities, other.RequiredTypeIdentities);
 	}
 
 	/// <summary>
 	/// Hashes the canonical requirement fields consistently with equality.
 	/// </summary>
+	/// <returns>
+	/// A hash code derived from the persisted requirement fields.
+	/// </returns>
 	public override int GetHashCode()
 	{
 		var hash = new HashCode();
@@ -70,12 +114,22 @@ public sealed record PackageRuntimeRequirement(
 		hash.Add(RequiredSymbolIdentity, StringComparer.Ordinal);
 		hash.Add(RequiredHookImports is null ? 0 : RequiredHookImports.Count);
 		hash.Add(RequiredTypeIdentities is null ? 0 : RequiredTypeIdentities.Count);
+
 		return hash.ToHashCode();
 	}
 
 	/// <summary>
 	/// Checks the versioned shape against the containing target slice.
 	/// </summary>
+	/// <param name="targetTriple">
+	/// Target triple that contains the serialized requirement.
+	/// </param>
+	/// <param name="pointerBytes">
+	/// Pointer width in bytes for the containing target slice.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the requirement is canonical and closed for the target; otherwise <see langword="false"/>.
+	/// </returns>
 	public bool IsClosedFor(string targetTriple, int pointerBytes)
 	{
 		if (string.IsNullOrWhiteSpace(targetTriple) || pointerBytes is not (4 or 8))
@@ -109,6 +163,7 @@ public sealed record PackageRuntimeRequirement(
 			"PanicHandler" => new[] { "runtime.panic.v1", "i32", "ptr", "usize", "ptr", "usize", "noreturn" },
 			_ => Array.Empty<string>()
 		};
+
 		if (expectedSignature.Length == 0 || ContractRevision != 1 || RecordVersion != 1)
 			return false;
 
@@ -118,27 +173,81 @@ public sealed record PackageRuntimeRequirement(
 		var typesMatch = RequiredTypeIdentities is not null
 			&& RequiredTypeIdentities.SequenceEqual(expectedTypeIdentities, StringComparer.Ordinal);
 		var expectedTarget = targetTriple + "/" + pointerBytes;
-		return layoutMatches
-			&& importsMatch
-			&& typesMatch
-			&& string.Equals(SignatureAbiKey, expectedSignature, StringComparison.Ordinal)
-			&& string.Equals(RequiredSymbolIdentity, expectedSymbol, StringComparison.Ordinal)
-			&& string.Equals(TargetCompatibility, expectedTarget, StringComparison.Ordinal)
-			&& !string.IsNullOrWhiteSpace(OriginBodyOrArtifact);
+
+		if (!layoutMatches)
+			return false;
+
+		if (!importsMatch)
+			return false;
+
+		if (!typesMatch)
+			return false;
+
+		if (!string.Equals(SignatureAbiKey, expectedSignature, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(RequiredSymbolIdentity, expectedSymbol, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(TargetCompatibility, expectedTarget, StringComparison.Ordinal))
+			return false;
+
+		return !string.IsNullOrWhiteSpace(OriginBodyOrArtifact);
 	}
 
 	/// <summary>
 	/// Creates the canonical serialized record for a retained hook family.
 	/// </summary>
-	internal static PackageRuntimeRequirement FromRequirement(Cvolo.Analysis.Link.RuntimeRequirement requirement,
-		string targetTriple, int pointerBytes)
+	/// <param name="requirement">
+	/// Retained runtime hook requirement to serialize.
+	/// </param>
+	/// <param name="targetTriple">
+	/// Target triple containing the requirement.
+	/// </param>
+	/// <param name="pointerBytes">
+	/// Pointer width in bytes for the containing target slice.
+	/// </param>
+	/// <returns>
+	/// The canonical serialized requirement record.
+	/// </returns>
+	internal static PackageRuntimeRequirement FromRequirement(
+		Cvolo.Analysis.Link.RuntimeRequirement requirement,
+		string targetTriple,
+		int pointerBytes)
 	{
-		return new PackageRuntimeRequirement(requirement.Family.ToString(), requirement.ContractRevision,
-			requirement.SignatureAbiKey, targetTriple + "/" + pointerBytes, requirement.OriginBodyOrArtifact,
+		return new PackageRuntimeRequirement(
+			requirement.Family.ToString(),
+			requirement.ContractRevision,
+			requirement.SignatureAbiKey,
+			targetTriple + "/" + pointerBytes,
+			requirement.OriginBodyOrArtifact,
 			requirement.RequiredSymbolIdentity)
 		{
 			RequiredHookImports = requirement.RequiredHookImports.ToArray(),
 			RequiredTypeIdentities = requirement.RequiredTypeIdentities.ToArray()
 		};
+	}
+
+	/// <summary>
+	/// Compares two optional string sequences by ordinal value while treating two absent lists as equal.
+	/// </summary>
+	/// <param name="left">
+	/// Left sequence to compare, or <see langword="null"/> when absent.
+	/// </param>
+	/// <param name="right">
+	/// Right sequence to compare, or <see langword="null"/> when absent.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when both sequences are absent or have equal ordinal elements; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool AreSequencesEqual(IReadOnlyList<string>? left, IReadOnlyList<string>? right)
+	{
+		if (left is null)
+			return right is null;
+
+		if (right is null)
+			return false;
+
+		return left.SequenceEqual(right, StringComparer.Ordinal);
 	}
 }

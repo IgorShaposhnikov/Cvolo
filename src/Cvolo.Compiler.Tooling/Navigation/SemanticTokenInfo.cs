@@ -7,9 +7,24 @@ namespace Cvolo.Compiler.Tooling;
 [Flags]
 public enum SemanticTokenModifiers
 {
+	/// <summary>
+	/// No modifier applies to the occurrence.
+	/// </summary>
 	None = 0,
+
+	/// <summary>
+	/// The occurrence is a declaration name.
+	/// </summary>
 	Declaration = 1 << 0,
+
+	/// <summary>
+	/// The occurrence denotes read-only storage or a read-only receiver.
+	/// </summary>
 	Readonly = 1 << 1,
+
+	/// <summary>
+	/// The occurrence denotes a static or global member.
+	/// </summary>
 	Static = 1 << 2,
 
 	/// <summary>

@@ -3,6 +3,9 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Declarations;
 
+/// <summary>
+/// A local or loop variable declaration with its mutability, type, and optional initializer.
+/// </summary>
 public sealed class VariableDeclarationSyntax(
 	TextSpan span,
 	bool isMutable,
@@ -11,9 +14,16 @@ public sealed class VariableDeclarationSyntax(
 	ExpressionSyntax? initializer,
 	bool isExplicitVal = false) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a variable declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.VariableDeclaration;
 
+	/// <summary>
+	/// True when the declaration binds a mutable variable.
+	/// </summary>
 	public bool IsMutable { get; } = isMutable;
+
 	/// <summary>
 	/// True for an explicit `val` qualifier; bare typed declarations retain legacy member-write behavior.
 	/// </summary>
@@ -26,8 +36,19 @@ public sealed class VariableDeclarationSyntax(
 	/// </summary>
 	public bool IsBareTyped { get; init; }
 
+	/// <summary>
+	/// The explicit declared type, or null when the type is inferred.
+	/// </summary>
 	public string? Type { get; } = type;
+
+	/// <summary>
+	/// The declared variable name.
+	/// </summary>
 	public string Name { get; } = name;
+
+	/// <summary>
+	/// The optional initializer expression.
+	/// </summary>
 	public ExpressionSyntax? Initializer { get; } = initializer;
 
 	/// <summary>
@@ -36,8 +57,14 @@ public sealed class VariableDeclarationSyntax(
 	/// </summary>
 	public VariableDeclarationSyntax? CleanupOrigin { get; init; }
 
+	/// <summary>
+	/// Returns the initializer expression when present.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
-		if (Initializer is not null) yield return Initializer;
+		if (Initializer is not null)
+		{
+			yield return Initializer;
+		}
 	}
 }

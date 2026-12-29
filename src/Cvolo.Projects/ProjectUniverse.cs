@@ -14,15 +14,56 @@ namespace Cvolo.Projects;
 /// </summary>
 public enum ExternalSemanticUnitKind
 {
-	/// <summary>A package API stub unit (Sector 1 metadata); no body.</summary>
+	/// <summary>
+	/// A package API stub unit from Sector 1 metadata; it carries no body.
+	/// </summary>
 	ExternalPackageApi,
-	/// <summary>A package template/implementation unit compiled in the consumer.</summary>
+
+	/// <summary>
+	/// A package template or implementation unit compiled in the consumer.
+	/// </summary>
 	PackageTemplate,
 }
 
 /// <summary>
 /// A parsed semantic unit that has no project source document (a package/artifact unit).
 /// </summary>
+/// <param name="Unit">
+/// The parsed syntax tree for the external semantic unit.
+/// </param>
+/// <param name="Kind">
+/// The role that determines how binding treats the unit.
+/// </param>
+/// <param name="PackageId">
+/// The identifier of the package that produced the unit, when known.
+/// </param>
+/// <param name="PackageVersion">
+/// The version of the package that produced the unit, when known.
+/// </param>
+/// <param name="DefaultabilityCertificates">
+/// Defaultability certificates recorded for API declarations, when present.
+/// </param>
+/// <param name="StructLayouts">
+/// Resolved struct layouts selected for the package artifact, when present.
+/// </param>
+/// <param name="CallableDefaults">
+/// Callable default argument metadata recorded for API declarations, when present.
+/// </param>
+/// <param name="ArtifactFingerprint">
+/// The content fingerprint of the source package artifact, when known.
+/// </param>
+/// <param name="AbiContracts">
+/// ABI contract metadata associated with the artifact, when present.
+/// </param>
+/// <param name="UnionLayouts">
+/// Resolved union layouts selected for the package artifact, when present.
+/// </param>
+/// <param name="SpecializationEvidenceKeys">
+/// Evidence keys admitted for generic specialization, when present.
+/// </param>
+/// <param name="SpecializationEvidenceSchemaVersion">
+/// The schema version used to interpret specialization evidence keys.
+/// </param>
 public sealed record ExternalSemanticUnit(
 	CompilationUnitSyntax Unit,
 	ExternalSemanticUnitKind Kind,
@@ -55,6 +96,7 @@ public sealed record ExternalSemanticUnit(
 	public ExternalSemanticUnit CreateIndependentUnit()
 	{
 		CompilationUnitSyntax unit;
+
 		if (SyntaxFactory is not null)
 		{
 			unit = SyntaxFactory();
@@ -63,8 +105,15 @@ public sealed record ExternalSemanticUnit(
 		{
 			var original = Unit.Context;
 			var context = new CompilationContext(original.Source, original.FilePath) { Origin = original.Origin };
-			unit = new AntlrSyntaxParser().Parse(context)
-				?? throw new InvalidOperationException($"Cannot reconstruct external semantic unit '{original.FilePath}'.");
+			var parsedUnit = new AntlrSyntaxParser().Parse(context);
+			if (parsedUnit is null)
+			{
+				var message = $"Cannot reconstruct external semantic unit '{original.FilePath}'.";
+
+				throw new InvalidOperationException(message);
+			}
+
+			unit = parsedUnit;
 		}
 
 		return this with { Unit = unit };
@@ -81,7 +130,10 @@ public sealed record ExternalSemanticUnit(
 
 		return certificates.ToDictionary(
 			pair => pair.Key,
-			pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
+			pair => new ImportedDefaultCertificate(
+				pair.Value.State,
+				pair.Value.Reason,
+				pair.Value.Fingerprint),
 			StringComparer.Ordinal);
 	}
 
@@ -111,8 +163,16 @@ public sealed record ExternalSemanticUnit(
 				},
 				StringComparer.Ordinal)
 			: null;
-		return new ExternalSemanticUnit(unit, kind, packageId, packageVersion, certificates, structLayouts,
-			callableDefaults, SpecializationEvidenceKeys: specializationEvidenceKeys,
+
+		return new ExternalSemanticUnit(
+			unit,
+			kind,
+			packageId,
+			packageVersion,
+			certificates,
+			structLayouts,
+			callableDefaults,
+			SpecializationEvidenceKeys: specializationEvidenceKeys,
 			SpecializationEvidenceSchemaVersion: specializationEvidenceSchemaVersion);
 	}
 }
@@ -120,11 +180,76 @@ public sealed record ExternalSemanticUnit(
 /// <summary>
 /// Packaging-neutral projection of one package source file for tooling snapshots.
 /// </summary>
-public sealed record ProjectPackageSource(string PackageId, string Version, string RelativePath, string FilePath, string Source);
+/// <param name="PackageId">
+/// The identifier of the package that owns the source file.
+/// </param>
+/// <param name="Version">
+/// The version of the package that owns the source file.
+/// </param>
+/// <param name="RelativePath">
+/// The source path relative to its package artifact.
+/// </param>
+/// <param name="FilePath">
+/// The full path recorded for the package source file.
+/// </param>
+/// <param name="Source">
+/// The source text used as the package implementation fallback.
+/// </param>
+public sealed record ProjectPackageSource(
+	string PackageId,
+	string Version,
+	string RelativePath,
+	string FilePath,
+	string Source);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
 /// </summary>
+/// <param name="InputPath">
+/// The project file, directory, or source file to load.
+/// </param>
+/// <param name="CompilerBaseDir">
+/// The directory used to locate bundled standard-library sources when no local tree exists.
+/// </param>
+/// <param name="ForceShared">
+/// Forces the loaded project to be treated as a shared library.
+/// </param>
+/// <param name="MergeProjectReferences">
+/// Merges referenced project sources directly when not loading them as package artifacts.
+/// </param>
+/// <param name="UseProjectReferencePackages">
+/// Loads referenced projects as package artifacts instead of merging their sources.
+/// </param>
+/// <param name="LoadPackages">
+/// Loads package dependencies and explicit library paths into the universe.
+/// </param>
+/// <param name="IncludeSystem">
+/// Includes system standard-library sources unless the compilation is freestanding.
+/// </param>
+/// <param name="Freestanding">
+/// Excludes the normal system environment from the compilation.
+/// </param>
+/// <param name="Configuration">
+/// The build configuration used when loading project reference artifacts.
+/// </param>
+/// <param name="PackageCache">
+/// The package cache instance to use for package loading, when supplied by the caller.
+/// </param>
+/// <param name="LibraryPaths">
+/// Additional explicit library files or directories to load.
+/// </param>
+/// <param name="RestorePackages">
+/// Restores package dependencies before loading them when required.
+/// </param>
+/// <param name="IgnoreAncestorProject">
+/// Skips package state and package loading for inputs that should stay standalone.
+/// </param>
+/// <param name="SourceOverrides">
+/// Source text overrides keyed by source path.
+/// </param>
+/// <param name="RequireVerifiedProjectReferences">
+/// Requires project references to pass verification before they are used.
+/// </param>
 public sealed record ProjectUniverseRequest(
 	string InputPath,
 	string? CompilerBaseDir = null,
@@ -150,18 +275,38 @@ public sealed record ProjectUniverseRequest(
 /// </summary>
 public sealed class ProjectUniverse
 {
+	/// <summary>
+	/// Gets the loaded compilation project configuration and source inputs.
+	/// </summary>
 	public CompilationProject Project { get; }
 
-	public IReadOnlyList<string> SourceFiles => Project.SourceFiles;
+	/// <summary>
+	/// Gets the project source files exposed directly for callers that only need source paths.
+	/// </summary>
+	public IReadOnlyList<string> SourceFiles
+	{
+		get => Project.SourceFiles;
+	}
 
-	/// <summary>Resolved package/artifact inputs (compiler-side detail; unused by read-only consumers).</summary>
+	/// <summary>
+	/// Gets resolved package/artifact inputs (compiler-side detail; unused by read-only consumers).
+	/// </summary>
 	public IReadOnlyList<ResolvedPackageArtifacts> PackageArtifacts { get; }
 
-	/// <summary>Packaging-neutral package source projection consumed by managed tooling.</summary>
+	/// <summary>
+	/// Gets packaging-neutral package source projections consumed by managed tooling.
+	/// </summary>
 	public IReadOnlyList<ProjectPackageSource> PackageSources { get; }
 
+	/// <summary>
+	/// Gets the external semantic units contributed by package API and template artifacts.
+	/// </summary>
 	public IReadOnlyList<ExternalSemanticUnit> ExternalUnits { get; }
 
+	/// <summary>
+	/// Initializes a project universe from the loaded project, package artifacts, and external units,
+	/// projecting package source files for tooling consumers.
+	/// </summary>
 	internal ProjectUniverse(
 		CompilationProject project,
 		IReadOnlyList<ResolvedPackageArtifacts> packageArtifacts,
@@ -171,7 +316,12 @@ public sealed class ProjectUniverse
 		PackageArtifacts = packageArtifacts;
 		PackageSources = packageArtifacts
 			.SelectMany(artifact => artifact.SourceFiles ?? [])
-			.Select(source => new ProjectPackageSource(source.PackageId, source.Version, source.RelativePath, source.FilePath, source.Source))
+			.Select(source => new ProjectPackageSource(
+				source.PackageId,
+				source.Version,
+				source.RelativePath,
+				source.FilePath,
+				source.Source))
 			.ToArray();
 		ExternalUnits = externalUnits;
 	}
@@ -199,7 +349,12 @@ public static class ProjectUniverseLoader
 		IReadOnlyDictionary<string, string>? sourceOverrides = null)
 	{
 		if (packageCache is not null and not PackageCache)
-			throw new ArgumentException("Package cache must be a compiler package cache instance.", nameof(packageCache));
+		{
+			var message = "Package cache must be a compiler package cache instance.";
+
+			throw new ArgumentException(message, nameof(packageCache));
+		}
+
 		return Load(new ProjectUniverseRequest(
 			inputPath,
 			CompilerBaseDir: compilerBaseDir,
@@ -211,12 +366,17 @@ public static class ProjectUniverseLoader
 			SourceOverrides: sourceOverrides));
 	}
 
+	/// <summary>
+	/// Loads the complete project universe, resolving packages, explicit libraries, and the extra
+	/// System SDK namespaces required by package implementation metadata.
+	/// </summary>
 	public static ProjectUniverse Load(ProjectUniverseRequest request)
 	{
 		ArgumentNullException.ThrowIfNull(request);
 		(ProjectManifest Manifest, LockFile LockFile)? packageState = null;
 
 		PackageCache? packageCache = request.PackageCache;
+
 		if (request.LoadPackages && request.RestorePackages && !request.IgnoreAncestorProject)
 		{
 			packageCache ??= new PackageCache();
@@ -251,7 +411,9 @@ public static class ProjectUniverseLoader
 			}
 
 			if (request.UseProjectReferencePackages && project.ProjectReferences.Count > 0)
+			{
 				artifacts.AddRange(ProjectReferenceArtifactLoader.Load(request.InputPath, request.Configuration));
+			}
 		}
 
 		if (request.LibraryPaths is { Count: > 0 })
@@ -275,7 +437,20 @@ public static class ProjectUniverseLoader
 				extraSystemNamespaces: packageSystemNamespaces);
 		}
 
+		var externalUnits = CreateExternalUnits(artifacts);
+
+		return new ProjectUniverse(project, artifacts, externalUnits);
+	}
+
+	/// <summary>
+	/// Converts resolved package artifacts into external semantic units, preserving API units and
+	/// template units with their shared metadata and lazy syntax factories.
+	/// </summary>
+	private static IReadOnlyList<ExternalSemanticUnit> CreateExternalUnits(
+		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
+	{
 		var externalUnits = new List<ExternalSemanticUnit>();
+
 		foreach (var artifact in artifacts)
 		{
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
@@ -284,6 +459,7 @@ public static class ProjectUniverseLoader
 			var skipGenericTemplates = artifact.TemplateUnits.Count > 0;
 			var serializedApi = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
 			var packageUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates);
+
 			for (var index = 0; index < packageUnits.Count; index++)
 			{
 				var unitIndex = index;
@@ -302,17 +478,33 @@ public static class ProjectUniverseLoader
 					artifact.ApiMetadata.EvidenceSchemaVersion)
 				{
 					SerializedApi = serializedApi,
-					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates)[unitIndex]
+					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(
+						artifact.PackageId,
+						artifact.Version,
+						skipGenericTemplates)[unitIndex]
 				});
 			}
 
 			foreach (var templateUnit in artifact.TemplateUnits)
-				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint, SpecializationEvidenceKeys: specializationEvidenceKeys.Count > 0 ? specializationEvidenceKeys : null, SpecializationEvidenceSchemaVersion: artifact.ApiMetadata.EvidenceSchemaVersion));
+			{
+				externalUnits.Add(new ExternalSemanticUnit(
+					templateUnit,
+					ExternalSemanticUnitKind.PackageTemplate,
+					artifact.PackageId,
+					artifact.Version,
+					ArtifactFingerprint: artifact.ArtifactFingerprint,
+					SpecializationEvidenceKeys: specializationEvidenceKeys.Count > 0 ? specializationEvidenceKeys : null,
+					SpecializationEvidenceSchemaVersion: artifact.ApiMetadata.EvidenceSchemaVersion));
+			}
 		}
 
-		return new ProjectUniverse(project, artifacts, externalUnits);
+		return externalUnits;
 	}
 
+	/// <summary>
+	/// Reads the explicit library files, rejects conflicting versions of the same package identity,
+	/// and converts each archive into resolved package artifacts.
+	/// </summary>
 	private static IReadOnlyList<ResolvedPackageArtifacts> LoadExplicitLibraries(IReadOnlyList<string> libraryPaths)
 	{
 		var files = ExpandLibraryPaths(libraryPaths);
@@ -326,11 +518,14 @@ public static class ProjectUniverseLoader
 				using var archive = CvlArchiveReader.Read(path, allowUnsigned: true);
 				var metadata = PackageMetadata.Read(archive);
 
-				if (identities.TryGetValue(metadata.PackageId, out var existingVersion)
-					&& !string.Equals(existingVersion, metadata.Version, StringComparison.Ordinal))
+				if (identities.TryGetValue(metadata.PackageId, out var existingVersion))
 				{
-					throw new InvalidOperationException(
-						$"Library paths contain multiple versions of '{metadata.PackageId}': '{existingVersion}' and '{metadata.Version}'.");
+					if (!string.Equals(existingVersion, metadata.Version, StringComparison.Ordinal))
+					{
+						var message = $"Library paths contain multiple versions of '{metadata.PackageId}': '{existingVersion}' and '{metadata.Version}'.";
+
+						throw new InvalidOperationException(message);
+					}
 				}
 
 				identities[metadata.PackageId] = metadata.Version;
@@ -364,16 +559,19 @@ public static class ProjectUniverseLoader
 			}
 			catch (CvlFormatException ex)
 			{
-				throw new PackageException(
-					ex.Code,
-					$"Explicit library '{path}' failed archive verification.",
-					ex.Detail);
+				var message = $"Explicit library '{path}' failed archive verification.";
+
+				throw new PackageException(ex.Code, message, ex.Detail);
 			}
 		}
 
 		return artifacts;
 	}
 
+	/// <summary>
+	/// Expands explicit library paths into sorted unique archive paths, accepting either a
+	/// <c>.cvlib</c> file or a directory whose top-level archives are loaded.
+	/// </summary>
 	private static IReadOnlyList<string> ExpandLibraryPaths(IReadOnlyList<string> libraryPaths)
 	{
 		var files = new SortedSet<string>(
@@ -388,30 +586,46 @@ public static class ProjectUniverseLoader
 			if (File.Exists(fullPath))
 			{
 				if (!string.Equals(Path.GetExtension(fullPath), ".cvlib", StringComparison.OrdinalIgnoreCase))
-					throw new ArgumentException($"Library path '{entry}' is not a .cvlib file.", nameof(libraryPaths));
+				{
+					var message = $"Library path '{entry}' is not a .cvlib file.";
+
+					throw new ArgumentException(message, nameof(libraryPaths));
+				}
+
 				files.Add(fullPath);
+
 				continue;
 			}
 
 			if (Directory.Exists(fullPath))
 			{
 				foreach (var cvlib in Directory.GetFiles(fullPath, "*.cvlib", SearchOption.TopDirectoryOnly))
+				{
 					files.Add(Path.GetFullPath(cvlib));
+				}
+
 				continue;
 			}
 
-			throw new FileNotFoundException($"Library path '{entry}' does not exist.", fullPath);
+			var missingLibraryMessage = $"Library path '{entry}' does not exist.";
+
+			throw new FileNotFoundException(missingLibraryMessage, fullPath);
 		}
 
 		return files.ToArray();
 	}
 
+	/// <summary>
+	/// Resolves the package manifest and lock state for an input path, returning <see langword="null"/>
+	/// when the input has no package dependencies or has not yet produced a project manifest.
+	/// </summary>
 	private static (ProjectManifest Manifest, LockFile LockFile)? TryResolvePackageState(string inputPath)
 	{
 		if (File.Exists(inputPath) && inputPath.EndsWith(".cvl", StringComparison.OrdinalIgnoreCase))
 			return null;
 
 		ProjectManifest manifest;
+
 		try
 		{
 			manifest = ProjectManifest.Load(inputPath);
@@ -431,17 +645,17 @@ public static class ProjectUniverseLoader
 		var lockPath = LockFile.GetPath(manifest);
 		if (!File.Exists(lockPath))
 		{
-			throw new PackageException(
-				PackageDiagnosticIds.LockOutOfSync,
-				"cvolo.lock.json is missing; run 'cvolo restore' or build/run without '--no-restore'.");
+			var missingLockMessage = "cvolo.lock.json is missing; run 'cvolo restore' or build/run without '--no-restore'.";
+
+			throw new PackageException(PackageDiagnosticIds.LockOutOfSync, missingLockMessage);
 		}
 
 		var lockFile = LockFile.Read(lockPath);
 		if (!PackageLockValidator.Validate(manifest, lockFile, out var message))
 		{
-			throw new PackageException(
-				PackageDiagnosticIds.LockOutOfSync,
-				$"{message} Run 'cvolo restore' or build/run without '--no-restore'.");
+			var lockOutOfSyncMessage = $"{message} Run 'cvolo restore' or build/run without '--no-restore'.";
+
+			throw new PackageException(PackageDiagnosticIds.LockOutOfSync, lockOutOfSyncMessage);
 		}
 
 		return (manifest, lockFile);

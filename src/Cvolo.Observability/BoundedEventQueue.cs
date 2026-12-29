@@ -55,6 +55,7 @@ public sealed record QueueStatistics(
 	/// Total dropped events across all three priority lanes.
 	/// </summary>
 	public long DroppedTotal => DroppedP0 + DroppedP1 + DroppedP2;
+
 	/// <summary>
 	/// True when any event was dropped — replay cannot claim completeness.
 	/// </summary>
@@ -70,21 +71,79 @@ public sealed record QueueStatistics(
 /// </summary>
 public sealed class BoundedEventQueue
 {
+	/// <summary>
+	/// Gate protecting all priority lanes and loss counters.
+	/// </summary>
 	private readonly Lock _gate = new();
-	private Queue<StampedEvent> _p0 = new();
-	private Queue<StampedEvent> _p1 = new();
-	private Queue<StampedEvent> _p2 = new();
+
+	/// <summary>
+	/// Maximum number of queued events shared across all priority lanes.
+	/// </summary>
 	private readonly int _capacity;
 
+	/// <summary>
+	/// Critical-priority lane that is drained first.
+	/// </summary>
+	private Queue<StampedEvent> _p0 = new();
+
+	/// <summary>
+	/// High-priority lane drained after the critical lane.
+	/// </summary>
+	private Queue<StampedEvent> _p1 = new();
+
+	/// <summary>
+	/// Verbose-priority lane dropped first when the queue overflows.
+	/// </summary>
+	private Queue<StampedEvent> _p2 = new();
+
+	/// <summary>
+	/// Total events accepted into the queue since creation.
+	/// </summary>
 	private long _enqueued;
+
+	/// <summary>
+	/// Number of critical-priority events dropped.
+	/// </summary>
 	private long _droppedP0;
+
+	/// <summary>
+	/// Number of high-priority events dropped.
+	/// </summary>
 	private long _droppedP1;
+
+	/// <summary>
+	/// Number of verbose-priority events dropped.
+	/// </summary>
 	private long _droppedP2;
+
+	/// <summary>
+	/// Producer sequence of the first dropped critical-priority event, when any.
+	/// </summary>
 	private long? _firstDroppedP0;
+
+	/// <summary>
+	/// Producer sequence of the most recently dropped critical-priority event.
+	/// </summary>
 	private long _lastDroppedP0;
+
+	/// <summary>
+	/// Producer sequence of the first dropped high-priority event, when any.
+	/// </summary>
 	private long? _firstDroppedP1;
+
+	/// <summary>
+	/// Producer sequence of the most recently dropped high-priority event.
+	/// </summary>
 	private long _lastDroppedP1;
+
+	/// <summary>
+	/// Producer sequence of the first dropped verbose-priority event, when any.
+	/// </summary>
 	private long? _firstDroppedP2;
+
+	/// <summary>
+	/// Producer sequence of the most recently dropped verbose-priority event.
+	/// </summary>
 	private long _lastDroppedP2;
 
 	/// <summary>
@@ -106,6 +165,7 @@ public sealed class BoundedEventQueue
 	{
 		get => _capacity;
 	}
+
 	/// <summary>
 	/// Current number of queued events across all three priority lanes.
 	/// </summary>
@@ -144,6 +204,7 @@ public sealed class BoundedEventQueue
 					// Everything queued is P0: drop the incoming event (P0 included) —
 					// the queue must stay bounded.
 					RecordDrop(evt);
+
 					return false;
 				}
 			}
@@ -152,12 +213,15 @@ public sealed class BoundedEventQueue
 			{
 				case EventPriority.P0:
 					_p0.Enqueue(evt);
+
 					break;
 				case EventPriority.P1:
 					_p1.Enqueue(evt);
+
 					break;
 				default:
 					_p2.Enqueue(evt);
+
 					break;
 			}
 
@@ -175,12 +239,14 @@ public sealed class BoundedEventQueue
 	{
 		ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
 		ArgumentNullException.ThrowIfNull(into);
+
 		lock (_gate)
 		{
 			var taken = 0;
 			taken += DrainLane(ref _p0, max - taken, into);
 			taken += DrainLane(ref _p1, max - taken, into);
 			taken += DrainLane(ref _p2, max - taken, into);
+
 			return taken;
 		}
 	}
@@ -192,6 +258,7 @@ public sealed class BoundedEventQueue
 	public int DrainAll(List<StampedEvent> into)
 	{
 		ArgumentNullException.ThrowIfNull(into);
+
 		lock (_gate)
 		{
 			return DrainLane(ref _p0, int.MaxValue, into)
@@ -250,6 +317,7 @@ public sealed class BoundedEventQueue
 	private static int DrainLane(ref Queue<StampedEvent> lane, int max, List<StampedEvent> into)
 	{
 		var taken = 0;
+
 		while (taken < max && lane.Count > 0)
 		{
 			into.Add(lane.Dequeue());
@@ -266,22 +334,26 @@ public sealed class BoundedEventQueue
 	private void RecordDrop(in StampedEvent dropped)
 	{
 		var sequence = dropped.ProducerSequence;
+
 		switch (dropped.Event.Priority)
 		{
 			case EventPriority.P0:
 				_droppedP0++;
 				_firstDroppedP0 ??= sequence;
 				_lastDroppedP0 = sequence;
+
 				break;
 			case EventPriority.P1:
 				_droppedP1++;
 				_firstDroppedP1 ??= sequence;
 				_lastDroppedP1 = sequence;
+
 				break;
 			default:
 				_droppedP2++;
 				_firstDroppedP2 ??= sequence;
 				_lastDroppedP2 = sequence;
+
 				break;
 		}
 	}

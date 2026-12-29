@@ -7,19 +7,35 @@ using Cvolo.Core.Diagnostics;
 namespace Cvolo.Syntax.Rewriters;
 
 /// <summary>
-/// Lowers the optional type sugar <c>T?</c> into an explicit <c>Option<T></c> before binding:
+/// Lowers the optional type sugar <c>T?</c> into an explicit <c>Option&lt;T&gt;</c> before binding:
 ///   - rewrites the type name in every structural position (declarations, parameters, returns, fields),
-///   - synthesizes <c>Option<T> { Some: ... }</c> constructions for plain-value initializers and
+///   - synthesizes <c>Option&lt;T&gt; { Some: ... }</c> constructions for plain-value initializers and
 ///     assignments so an implicit value-to-option conversion becomes explicit syntax,
 ///   - enforces <c>--strict-option</c> (reports an error for any <c>?</c> use) and rejects
 ///     <c>null</c> initializers on <c>T?</c>-declared variables (safe-code null is forbidden).
-/// Interior occurrences (e.g. <c>Option<int?></c>) and cast/default positions are resolved by
+/// Interior occurrences (e.g. <c>Option&lt;int?&gt;</c>) and cast/default positions are resolved by
 /// <c>BindingContext.ResolveType</c>, which desugars any residual trailing '?' uniformly.
 /// </summary>
 public sealed class OptionalSyntaxRewriter(bool strictOption, DiagnosticBag diagnostics, CompilationContext fileContext) : AstRewriterBase
 {
+	/// <summary>
+	/// Diagnostic message reported when strict-option mode rejects optional syntax.
+	/// </summary>
+	private const string OptionalSyntaxDisabledMessage = "Optional syntax '?' is disabled. Use explicit Option<T> type.";
+
+	/// <summary>
+	/// Whether optional syntax is rejected instead of lowered.
+	/// </summary>
 	private readonly bool _strictOption = strictOption;
+
+	/// <summary>
+	/// Diagnostic sink for strict-option and invalid optional syntax reports.
+	/// </summary>
 	private readonly DiagnosticBag _diagnostics = diagnostics;
+
+	/// <summary>
+	/// Compilation context attached to reported diagnostics.
+	/// </summary>
 	private readonly CompilationContext _fileContext = fileContext;
 
 	/// <summary>
@@ -32,312 +48,644 @@ public sealed class OptionalSyntaxRewriter(bool strictOption, DiagnosticBag diag
 	/// </summary>
 	private readonly Dictionary<string, string> _optionGlobals = [];
 
+	/// <summary>
+	/// Rewrites structural optional types and implicit value-to-option conversions
+	/// while tracking in-scope optional locals across blocks.
+	/// </summary>
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
-		// Declaration signature positions: structural '?' desugaring
-		if (node is VariableDeclarationSyntax varDecl)
+		if (node is VariableDeclarationSyntax variableDeclaration)
 		{
-			var rewrittenType = RewriteType(varDecl.Type, varDecl.Span);
-			ExpressionSyntax? rewrittenInit = varDecl.Initializer;
-
-			// Bare 'default' in a typed declaration: 'int x = default;' / 'int? x = default;'
-			// lower to the declared type, so 'int? x = default;' becomes default(Option<int>) (None).
-			if (rewrittenInit is DefaultExpressionSyntax { TypeName: null } bareDefault && rewrittenType is not null)
-			{
-				rewrittenInit = new DefaultExpressionSyntax(bareDefault.Span, rewrittenType);
-			}
-
-			if (IsOptionRoot(varDecl.Type))
-			{
-				// A bare `null` initializer is left in the tree for SafetyPass to reject
-				// (CVL1104); `int? x = null` must NOT be silently lowered to None.
-				if (IsOptionNoneExpression(rewrittenInit))
-				{
-					rewrittenInit = BuildNone(rewrittenType, rewrittenInit!.Span);
-				}
-				else if (IsWrapCandidate(rewrittenInit, varDecl.Type[..^1]))
-				{
-					rewrittenInit = BuildSome(rewrittenInit!, rewrittenType);
-				}
-			}
-
-			if (rewrittenInit is not null)
-				rewrittenInit = (ExpressionSyntax)Rewrite(rewrittenInit);
-
-			TrackLocal(varDecl.Name, varDecl.Type);
-			return new VariableDeclarationSyntax(varDecl.Span, varDecl.IsMutable, rewrittenType, varDecl.Name, rewrittenInit, varDecl.IsExplicitVal)
-			{
-				CleanupOrigin = varDecl.CleanupOrigin,
-				IsBareTyped = varDecl.IsBareTyped
-			};
+			return RewriteVariableDeclaration(variableDeclaration);
 		}
 
-		if (node is GlobalVariableDeclarationSyntax globalDecl)
+		if (node is GlobalVariableDeclarationSyntax globalDeclaration)
 		{
-			var rewrittenType = RewriteType(globalDecl.Type, globalDecl.Span);
-			ExpressionSyntax? rewrittenInit = globalDecl.Initializer;
-
-			// 'global int x = default;' → 'global int x = default(int);' (and 'int?' roots → default(Option<int>))
-			if (rewrittenInit is DefaultExpressionSyntax { TypeName: null } bareDefault && rewrittenType is not null)
-			{
-				rewrittenInit = new DefaultExpressionSyntax(bareDefault.Span, rewrittenType);
-			}
-
-			if (IsOptionRoot(globalDecl.Type))
-			{
-				// Bare `null` is left for SafetyPass to reject (CVL1104).
-				if (IsOptionNoneExpression(rewrittenInit))
-				{
-					rewrittenInit = BuildNone(rewrittenType, rewrittenInit!.Span);
-				}
-				else if (IsWrapCandidate(rewrittenInit, globalDecl.Type[..^1]))
-				{
-					rewrittenInit = BuildSome(rewrittenInit!, rewrittenType);
-				}
-			}
-
-			if (rewrittenInit is not null)
-				rewrittenInit = (ExpressionSyntax)Rewrite(rewrittenInit);
-
-			TrackLocal(globalDecl.Name, globalDecl.Type);
-			return new GlobalVariableDeclarationSyntax(globalDecl.Span, rewrittenType, globalDecl.Name, rewrittenInit, globalDecl.IsMutable, globalDecl.Visibility, globalDecl.Attributes, globalDecl.IsForeign, globalDecl.CallingConvention);
+			return RewriteGlobalDeclaration(globalDeclaration);
 		}
 
-		if (node is ParameterSyntax param)
+		if (node is ParameterSyntax parameter)
 		{
-			var rewrittenDefault = param.DefaultValue is { } defaultValue
-				? (ExpressionSyntax)Rewrite(defaultValue)
-				: null;
-			return new ParameterSyntax(param.Span, RewriteType(param.Type, param.Span), param.Name, param.Attributes, rewrittenDefault);
+			return RewriteParameter(parameter);
 		}
 
-		if (node is FunctionDeclarationSyntax func)
+		if (node is FunctionDeclarationSyntax function)
 		{
-			var rewrittenParams = func.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList();
-			var rewrittenBody = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-			return new FunctionDeclarationSyntax(func.Span, RewriteType(func.ReturnType, func.Span), func.Name, func.GenericParameters,
-				rewrittenParams, rewrittenBody!, func.Attributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind,
-				genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
-			{
-				IsBuiltin = func.IsBuiltin,
-				BuiltinSpan = func.BuiltinSpan
-			};
+			return RewriteFunction(function);
 		}
 
-		if (node is ConstructorDeclarationSyntax ctor)
+		if (node is ConstructorDeclarationSyntax constructor)
 		{
-			var rewrittenParams = ctor.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList();
-			var rewrittenBody = (BlockStatementSyntax)Rewrite(ctor.Body);
-			return new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, rewrittenParams, rewrittenBody,
-				ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.Visibility,
-				writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
-			{
-				IsBuiltin = ctor.IsBuiltin,
-				IsDeclarationOnly = ctor.IsDeclarationOnly,
-				BuiltinSpan = ctor.BuiltinSpan
-			};
+			return RewriteConstructor(constructor);
 		}
 
-		if (node is StructDeclarationSyntax structDecl)
+		if (node is StructDeclarationSyntax structDeclaration)
 		{
-			var rewrittenFields = structDecl.Fields.Select(f => new StructFieldSyntax(f.Span, RewriteType(f.Type, f.Span), f.Name, f.Visibility)).ToList();
-			return new StructDeclarationSyntax(structDecl.Span, structDecl.Name, structDecl.GenericParameters, rewrittenFields,
-				structDecl.EmbeddedType, structDecl.Attributes, structDecl.Visibility, structDecl.GenericParameterDefaults, structDecl.GenericParameterConstraints)
-			{
-				IsBuiltin = structDecl.IsBuiltin,
-				BuiltinSpan = structDecl.BuiltinSpan
-			};
+			return RewriteStruct(structDeclaration);
 		}
 
 		if (node is UnionFieldSyntax unionField)
 		{
-			return new UnionFieldSyntax(unionField.Span, RewriteType(unionField.Type, unionField.Span), unionField.Name, unionField.SyntacticVisibility);
+			return RewriteUnionField(unionField);
 		}
 
-		if (node is ExtensionDeclarationSyntax extDecl)
+		if (node is ExtensionDeclarationSyntax extension)
 		{
-			var rewrittenMethods = extDecl.Methods.Select(m => (FunctionDeclarationSyntax)Rewrite(m)).ToList();
-			var rewrittenDtors = extDecl.Destructors.Select(d => (DestructorDeclarationSyntax)Rewrite(d)).ToList();
-			var rewrittenCtors = extDecl.Constructors.Select(c => (ConstructorDeclarationSyntax)Rewrite(c)).ToList();
-			var rewrittenOps = extDecl.Operators.Select(RewriteOperator).ToList();
-			return new ExtensionDeclarationSyntax(extDecl.Span, RewriteType(extDecl.ExtendedTypeName, extDecl.Span), rewrittenMethods,
-				rewrittenDtors, rewrittenCtors, extDecl.GenericParameters, extDecl.ConformsTo, extDecl.Visibility, extDecl.GenericParameterDefaults,
-				nameSpan: extDecl.NameSpan, conformsToSpan: extDecl.ConformsToSpan, operators: rewrittenOps, genericParameterConstraints: extDecl.GenericParameterConstraints);
+			return RewriteExtension(extension);
 		}
 
-		if (node is InterfaceMethodDeclarationSyntax interfaceMember)
+		if (node is InterfaceMethodDeclarationSyntax interfaceMethod)
 		{
-			var rewrittenParams = interfaceMember.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList();
-			return new InterfaceMethodDeclarationSyntax(interfaceMember.Span, RewriteType(interfaceMember.ReturnType, interfaceMember.Span), interfaceMember.Name, rewrittenParams);
+			return RewriteInterfaceMethod(interfaceMethod);
 		}
 
-		if (node is ProtocolMethodDeclarationSyntax protocolMember)
+		if (node is ProtocolMethodDeclarationSyntax protocolMethod)
 		{
-			var rewrittenParams = protocolMember.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList();
-			return new ProtocolMethodDeclarationSyntax(protocolMember.Span, RewriteType(protocolMember.ReturnType, protocolMember.Span), protocolMember.Name, rewrittenParams);
+			return RewriteProtocolMethod(protocolMethod);
 		}
 
-		// Implicit conversion on plain assignments:  x = <value>  →  x = Option<T> { Some: <value> }
-		if (node is BinaryExpressionSyntax bin && bin.Operator == "=" && bin.Left is IdentifierExpressionSyntax id)
+		if (node is BinaryExpressionSyntax binaryExpression)
 		{
-			string? inner = null;
-			if (_optionLocals.TryGetValue(id.Name, out var localInner))
-			{
-				inner = localInner;
-			}
-			else if (_optionGlobals.TryGetValue(id.Name, out var globalInner))
-			{
-				inner = globalInner;
-			}
-
-			if (inner is not null)
-			{
-				// A `= null` assignment is left for SafetyPass to reject (CVL1104).
-				if (IsOptionNoneExpression(bin.Right))
-				{
-					var rewrittenNone = BuildNone($"Option<{inner}>", bin.Right.Span);
-					return new BinaryExpressionSyntax(bin.Span, bin.Left, "=", rewrittenNone);
-				}
-				else if (IsWrapCandidate(bin.Right, inner))
-				{
-					var rewrittenRight = (ExpressionSyntax)Rewrite(bin.Right);
-					return new BinaryExpressionSyntax(bin.Span, bin.Left, "=", BuildSome(rewrittenRight, $"Option<{inner}>"));
-				}
-			}
-
-			return base.Rewrite(node);
+			return RewriteBinaryExpression(binaryExpression);
 		}
 
-		// Block scope tracking so shadowed locals restore the outer '?' mapping
 		if (node is BlockStatementSyntax block)
 		{
-			var snapshot = _optionLocals;
-			_optionLocals = new Dictionary<string, string>(snapshot);
-			var rewritten = (BlockStatementSyntax)base.Rewrite(block);
-			_optionLocals = snapshot;
-			return rewritten;
+			return RewriteBlock(block);
 		}
 
 		return base.Rewrite(node);
 	}
 
 	/// <summary>
-	/// Rewrites a structural type string, desugaring a trailing '?' into an explicit Option<T>.
-	/// Value types (and refs) become a '?'-wrapped option: 'int?' → 'Option<int>', and a reference
-	/// root becomes a flat NPO option: 'ref Node?' → 'Option<ref Node>' ('refvar' likewise).
+	/// Rewrites a local declaration's type, optional initializer, and local option mapping.
+	/// </summary>
+	private SyntaxNode RewriteVariableDeclaration(VariableDeclarationSyntax declaration)
+	{
+		var rewrittenType = RewriteType(declaration.Type, declaration.Span);
+		var rewrittenInitializer = RewriteOptionalInitializer(declaration.Initializer, declaration.Type, rewrittenType);
+
+		TrackLocal(declaration.Name, declaration.Type);
+
+		return new VariableDeclarationSyntax(
+			declaration.Span,
+			declaration.IsMutable,
+			rewrittenType,
+			declaration.Name,
+			rewrittenInitializer,
+			declaration.IsExplicitVal)
+		{
+			CleanupOrigin = declaration.CleanupOrigin,
+			IsBareTyped = declaration.IsBareTyped
+		};
+	}
+
+	/// <summary>
+	/// Rewrites a global declaration's type, optional initializer, and option mapping.
+	/// </summary>
+	private SyntaxNode RewriteGlobalDeclaration(GlobalVariableDeclarationSyntax declaration)
+	{
+		var rewrittenType = RewriteType(declaration.Type, declaration.Span);
+		var rewrittenInitializer = RewriteOptionalInitializer(declaration.Initializer, declaration.Type, rewrittenType);
+
+		TrackLocal(declaration.Name, declaration.Type);
+
+		return new GlobalVariableDeclarationSyntax(
+			declaration.Span,
+			rewrittenType,
+			declaration.Name,
+			rewrittenInitializer,
+			declaration.IsMutable,
+			declaration.Visibility,
+			declaration.Attributes,
+			declaration.IsForeign,
+			declaration.CallingConvention);
+	}
+
+	/// <summary>
+	/// Lowers bare defaults and optional root initializers, then recursively rewrites the result.
+	/// </summary>
+	private ExpressionSyntax? RewriteOptionalInitializer(
+		ExpressionSyntax? initializer,
+		string? originalType,
+		string? rewrittenType)
+	{
+		var rewrittenInitializer = initializer;
+
+		// Bare 'default' in a typed declaration: 'int x = default;' / 'int? x = default;'
+		// lower to the declared type, so 'int? x = default;' becomes default(Option<int>) (None).
+		if (rewrittenInitializer is DefaultExpressionSyntax { TypeName: null } bareDefault && rewrittenType is not null)
+		{
+			rewrittenInitializer = new DefaultExpressionSyntax(bareDefault.Span, rewrittenType);
+		}
+
+		if (IsOptionRoot(originalType))
+		{
+			// A bare `null` initializer is left in the tree for SafetyPass to reject
+			// (CVL1104); `int? x = null` must NOT be silently lowered to None.
+			if (IsOptionNoneExpression(rewrittenInitializer))
+			{
+				rewrittenInitializer = BuildNone(rewrittenType, rewrittenInitializer!.Span);
+			}
+			else if (IsWrapCandidate(rewrittenInitializer, originalType[..^1]))
+			{
+				rewrittenInitializer = BuildSome(rewrittenInitializer!, rewrittenType);
+			}
+		}
+
+		if (rewrittenInitializer is not null)
+		{
+			rewrittenInitializer = (ExpressionSyntax)Rewrite(rewrittenInitializer);
+		}
+
+		return rewrittenInitializer;
+	}
+
+	/// <summary>
+	/// Rewrites a parameter type and its default value.
+	/// </summary>
+	private SyntaxNode RewriteParameter(ParameterSyntax parameter)
+	{
+		var rewrittenDefault = parameter.DefaultValue is { } defaultValue
+			? (ExpressionSyntax)Rewrite(defaultValue)
+			: null;
+
+		return new ParameterSyntax(
+			parameter.Span,
+			RewriteType(parameter.Type, parameter.Span),
+			parameter.Name,
+			parameter.Attributes,
+			rewrittenDefault);
+	}
+
+	/// <summary>
+	/// Rewrites a function's parameter types, return type, and body.
+	/// </summary>
+	private SyntaxNode RewriteFunction(FunctionDeclarationSyntax function)
+	{
+		var rewrittenParameters = function.Parameters
+			.Select(parameter => (ParameterSyntax)Rewrite(parameter))
+			.ToList();
+		var rewrittenBody = function.Body is not null ? (BlockStatementSyntax)Rewrite(function.Body) : null;
+
+		return new FunctionDeclarationSyntax(
+			function.Span,
+			RewriteType(function.ReturnType, function.Span),
+			function.Name,
+			function.GenericParameters,
+			rewrittenParameters,
+			rewrittenBody!,
+			function.Attributes,
+			function.Modifier,
+			function.Receiver,
+			function.Visibility,
+			callingConvention: function.CallingConvention,
+			bindingKind: function.BindingKind,
+			genericParameterConstraints: function.GenericParameterConstraints,
+			genericParameterDefaults: function.GenericParameterDefaults)
+		{
+			IsBuiltin = function.IsBuiltin,
+			BuiltinSpan = function.BuiltinSpan
+		};
+	}
+
+	/// <summary>
+	/// Rewrites a constructor's parameter types, body, and preserved metadata.
+	/// </summary>
+	private SyntaxNode RewriteConstructor(ConstructorDeclarationSyntax constructor)
+	{
+		var rewrittenParameters = constructor.Parameters
+			.Select(parameter => (ParameterSyntax)Rewrite(parameter))
+			.ToList();
+		var rewrittenBody = (BlockStatementSyntax)Rewrite(constructor.Body);
+
+		return new ConstructorDeclarationSyntax(
+			constructor.Span,
+			constructor.StructName,
+			rewrittenParameters,
+			rewrittenBody,
+			constructor.ConstructorArguments,
+			constructor.ConstructorInitializerSpan,
+			constructor.Attributes,
+			constructor.Visibility,
+			writtenConstructorArgumentCount: constructor.WrittenConstructorArgumentCount)
+		{
+			IsBuiltin = constructor.IsBuiltin,
+			IsDeclarationOnly = constructor.IsDeclarationOnly,
+			BuiltinSpan = constructor.BuiltinSpan
+		};
+	}
+
+	/// <summary>
+	/// Rewrites a struct's field types and preserves its declaration metadata.
+	/// </summary>
+	private SyntaxNode RewriteStruct(StructDeclarationSyntax structDeclaration)
+	{
+		var rewrittenFields = structDeclaration.Fields
+			.Select(field => new StructFieldSyntax(field.Span, RewriteType(field.Type, field.Span), field.Name, field.Visibility))
+			.ToList();
+
+		return new StructDeclarationSyntax(
+			structDeclaration.Span,
+			structDeclaration.Name,
+			structDeclaration.GenericParameters,
+			rewrittenFields,
+			structDeclaration.EmbeddedType,
+			structDeclaration.Attributes,
+			structDeclaration.Visibility,
+			structDeclaration.GenericParameterDefaults,
+			structDeclaration.GenericParameterConstraints)
+		{
+			IsBuiltin = structDeclaration.IsBuiltin,
+			BuiltinSpan = structDeclaration.BuiltinSpan
+		};
+	}
+
+	/// <summary>
+	/// Rewrites a union field's type.
+	/// </summary>
+	private SyntaxNode RewriteUnionField(UnionFieldSyntax unionField)
+	{
+		return new UnionFieldSyntax(
+			unionField.Span,
+			RewriteType(unionField.Type, unionField.Span),
+			unionField.Name,
+			unionField.SyntacticVisibility);
+	}
+
+	/// <summary>
+	/// Rewrites an extension declaration's extended type and all contained members.
+	/// </summary>
+	private SyntaxNode RewriteExtension(ExtensionDeclarationSyntax extension)
+	{
+		var rewrittenMethods = extension.Methods
+			.Select(method => (FunctionDeclarationSyntax)Rewrite(method))
+			.ToList();
+		var rewrittenDestructors = extension.Destructors
+			.Select(destructor => (DestructorDeclarationSyntax)Rewrite(destructor))
+			.ToList();
+		var rewrittenConstructors = extension.Constructors
+			.Select(constructor => (ConstructorDeclarationSyntax)Rewrite(constructor))
+			.ToList();
+		var rewrittenOperators = extension.Operators
+			.Select(RewriteOperator)
+			.ToList();
+
+		return new ExtensionDeclarationSyntax(
+			extension.Span,
+			RewriteType(extension.ExtendedTypeName, extension.Span),
+			rewrittenMethods,
+			rewrittenDestructors,
+			rewrittenConstructors,
+			extension.GenericParameters,
+			extension.ConformsTo,
+			extension.Visibility,
+			extension.GenericParameterDefaults,
+			nameSpan: extension.NameSpan,
+			conformsToSpan: extension.ConformsToSpan,
+			operators: rewrittenOperators,
+			genericParameterConstraints: extension.GenericParameterConstraints);
+	}
+
+	/// <summary>
+	/// Rewrites an interface method's return type and parameter types.
+	/// </summary>
+	private SyntaxNode RewriteInterfaceMethod(InterfaceMethodDeclarationSyntax interfaceMethod)
+	{
+		var rewrittenParameters = interfaceMethod.Parameters
+			.Select(parameter => (ParameterSyntax)Rewrite(parameter))
+			.ToList();
+
+		return new InterfaceMethodDeclarationSyntax(
+			interfaceMethod.Span,
+			RewriteType(interfaceMethod.ReturnType, interfaceMethod.Span),
+			interfaceMethod.Name,
+			rewrittenParameters);
+	}
+
+	/// <summary>
+	/// Rewrites a protocol method's return type and parameter types.
+	/// </summary>
+	private SyntaxNode RewriteProtocolMethod(ProtocolMethodDeclarationSyntax protocolMethod)
+	{
+		var rewrittenParameters = protocolMethod.Parameters
+			.Select(parameter => (ParameterSyntax)Rewrite(parameter))
+			.ToList();
+
+		return new ProtocolMethodDeclarationSyntax(
+			protocolMethod.Span,
+			RewriteType(protocolMethod.ReturnType, protocolMethod.Span),
+			protocolMethod.Name,
+			rewrittenParameters);
+	}
+
+	/// <summary>
+	/// Lowers implicit option conversions on assignments to tracked optional variables.
+	/// </summary>
+	private SyntaxNode RewriteBinaryExpression(BinaryExpressionSyntax binaryExpression)
+	{
+		// Implicit conversion on plain assignments:  x = <value>  →  x = Option<T> { Some: <value> }
+		if (binaryExpression.Operator != "=")
+		{
+			return base.Rewrite(binaryExpression);
+		}
+
+		if (binaryExpression.Left is not IdentifierExpressionSyntax target)
+		{
+			return base.Rewrite(binaryExpression);
+		}
+
+		var inner = ResolveOptionInnerType(target.Name);
+		if (inner is null)
+		{
+			return base.Rewrite(binaryExpression);
+		}
+
+		// A `= null` assignment is left for SafetyPass to reject (CVL1104).
+		if (IsOptionNoneExpression(binaryExpression.Right))
+		{
+			var rewrittenNone = BuildNone($"Option<{inner}>", binaryExpression.Right.Span);
+
+			return new BinaryExpressionSyntax(binaryExpression.Span, binaryExpression.Left, "=", rewrittenNone);
+		}
+
+		if (IsWrapCandidate(binaryExpression.Right, inner))
+		{
+			var rewrittenRight = (ExpressionSyntax)Rewrite(binaryExpression.Right);
+
+			return new BinaryExpressionSyntax(binaryExpression.Span, binaryExpression.Left, "=", BuildSome(rewrittenRight, $"Option<{inner}>"));
+		}
+
+		return base.Rewrite(binaryExpression);
+	}
+
+	/// <summary>
+	/// Resolves the inner option type for a tracked local or global variable name.
+	/// </summary>
+	private string? ResolveOptionInnerType(string name)
+	{
+		if (_optionLocals.TryGetValue(name, out var localInner))
+		{
+			return localInner;
+		}
+
+		if (_optionGlobals.TryGetValue(name, out var globalInner))
+		{
+			return globalInner;
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Rewrites a block while isolating its optional-local scope from the enclosing block.
+	/// </summary>
+	private SyntaxNode RewriteBlock(BlockStatementSyntax block)
+	{
+		// Block scope tracking so shadowed locals restore the outer '?' mapping
+		var snapshot = _optionLocals;
+		_optionLocals = new Dictionary<string, string>(snapshot);
+		var rewritten = (BlockStatementSyntax)base.Rewrite(block);
+		_optionLocals = snapshot;
+
+		return rewritten;
+	}
+
+	/// <summary>
+	/// Rewrites a structural type string, desugaring a trailing '?' into an explicit Option&lt;T&gt;.
+	/// Value types (and refs) become a '?'-wrapped option: 'int?' → 'Option&lt;int&gt;', and a reference
+	/// root becomes a flat NPO option: 'ref Node?' → 'Option&lt;ref Node&gt;' ('refvar' likewise).
 	/// 'void?' is left untouched so the resolver reports it (CVL1102).
 	/// </summary>
 	private string RewriteType(string? type, TextSpan reportSpan)
 	{
 		if (string.IsNullOrEmpty(type) || !type.EndsWith('?'))
+		{
 			return type!;
+		}
 
 		if (_strictOption)
 		{
-			Report(reportSpan, DiagnosticIds.OptionalSyntaxDisabled,
-				"Optional syntax '?' is disabled. Use explicit Option<T> type.");
+			Report(reportSpan, DiagnosticIds.OptionalSyntaxDisabled, OptionalSyntaxDisabledMessage);
 		}
 
 		var inner = type[..^1];
 		if (inner == "void")
+		{
 			return type;
+		}
 
-		if (inner.StartsWith("ref ", StringComparison.Ordinal) || inner.StartsWith("refvar ", StringComparison.Ordinal))
+		if (IsReferenceInnerType(inner))
+		{
 			return "Option<" + inner + ">";
+		}
 
 		return "Option<" + RewriteType(inner, reportSpan) + ">";
 	}
 
 	/// <summary>
-	/// Operators need no rewrite-specific form of their own: the return type and the operand types
-	/// are rewritten exactly as they are for an ordinary method.
+	/// Operator declarations need no rewrite-specific form of their own: the return type and the
+	/// operand types are rewritten exactly as they are for an ordinary method.
 	/// </summary>
-	private OperatorDeclarationSyntax RewriteOperator(OperatorDeclarationSyntax op)
-		=> new(
-			op.Span,
-			RewriteType(op.ReturnType, op.ReturnTypeSpan),
-			op.Operator,
-			op.OperatorToken,
-			op.IsUnary,
-			op.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList(),
-			(BlockStatementSyntax)Rewrite(op.Body!),
-			op.Attributes,
-			op.SyntacticVisibility,
-			op.OperatorSpan,
-			op.ReturnTypeSpan)
+	private OperatorDeclarationSyntax RewriteOperator(OperatorDeclarationSyntax operatorDeclaration)
+	{
+		var rewrittenParameters = operatorDeclaration.Parameters
+			.Select(parameter => (ParameterSyntax)Rewrite(parameter))
+			.ToList();
+
+		return new OperatorDeclarationSyntax(
+			operatorDeclaration.Span,
+			RewriteType(operatorDeclaration.ReturnType, operatorDeclaration.ReturnTypeSpan),
+			operatorDeclaration.Operator,
+			operatorDeclaration.OperatorToken,
+			operatorDeclaration.IsUnary,
+			rewrittenParameters,
+			(BlockStatementSyntax)Rewrite(operatorDeclaration.Body!),
+			operatorDeclaration.Attributes,
+			operatorDeclaration.SyntacticVisibility,
+			operatorDeclaration.OperatorSpan,
+			operatorDeclaration.ReturnTypeSpan)
 		{
-			HasSyntaxError = op.HasSyntaxError
+			HasSyntaxError = operatorDeclaration.HasSyntaxError
 		};
-
+	}
 
 	/// <summary>
-	/// True when '?' applies to the outermost type (a true T? root). Reference roots
-	/// ('ref T?', 'refvar T?') are included - they lower to the flat NPO 'Option<ref T>'.
+	/// Checks whether '?' applies to the outermost type (a true T? root). Reference roots
+	/// ('ref T?', 'refvar T?') are included - they lower to the flat NPO 'Option&lt;ref T&gt;'.
 	/// </summary>
-	private static bool IsOptionRoot(string? type) =>
-		type is not null && type.EndsWith('?') && type.Length > 1;
+	private static bool IsOptionRoot(string? type)
+	{
+		if (type is null)
+		{
+			return false;
+		}
+
+		if (!type.EndsWith('?'))
+		{
+			return false;
+		}
+
+		return type.Length > 1;
+	}
 
 	/// <summary>
-	/// True when the RHS is the `Option.None` none-state initializer.
+	/// Checks whether an inner type names a reference root ('ref T' or 'refvar T').
+	/// </summary>
+	private static bool IsReferenceInnerType(string inner)
+	{
+		if (inner.StartsWith("ref ", StringComparison.Ordinal))
+		{
+			return true;
+		}
+
+		return inner.StartsWith("refvar ", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether an expression is the <c>Option.None</c> none-state initializer.
 	/// </summary>
 	private static bool IsOptionNoneExpression(ExpressionSyntax? expr)
-		=> expr is MemberAccessExpressionSyntax m &&
-		m.MemberName == "None" &&
-		m.Expression is IdentifierExpressionSyntax id && id.Name == "Option";
+	{
+		if (expr is not MemberAccessExpressionSyntax memberAccess)
+		{
+			return false;
+		}
+
+		if (memberAccess.MemberName != "None")
+		{
+			return false;
+		}
+
+		if (memberAccess.Expression is not IdentifierExpressionSyntax identifier)
+		{
+			return false;
+		}
+
+		return identifier.Name == "Option";
+	}
 
 	/// <summary>
-	/// Builds 'Option<T>; { None: void }' as an explicit none-state construction.
+	/// Builds <c>Option&lt;T&gt; { None: void }</c> as an explicit none-state construction.
 	/// </summary>
 	private static StructInitializationExpressionSyntax BuildNone(string optionTypeName, TextSpan span)
-		=> new(span, optionTypeName, [new MemberInitializerSyntax(span, "None", new VoidLiteralExpressionSyntax(span))]);
+	{
+		return new StructInitializationExpressionSyntax(
+			span,
+			optionTypeName,
+			[new MemberInitializerSyntax(span, "None", new VoidLiteralExpressionSyntax(span))]);
+	}
 
 	/// <summary>
-	/// True when an RHS can be wrapped in 'Option<T> { Some: ... }' without risk of double
+	/// Checks whether an RHS can be wrapped in 'Option&lt;T&gt; { Some: ... }' without risk of double
 	/// wrapping. For '?'-declared reference roots ('ref T?', 'refvar T?') a borrow expression is also
 	/// eligible — it can never be an option itself.
 	/// </summary>
 	private static bool IsWrapCandidate(ExpressionSyntax? expr, string inner)
-		=> IsPlainValue(expr) || ((inner.StartsWith("ref ", StringComparison.Ordinal) || inner.StartsWith("refvar ", StringComparison.Ordinal))
-			&& expr is BorrowExpressionSyntax);
+	{
+		if (IsPlainValue(expr))
+		{
+			return true;
+		}
+
+		if (!IsReferenceInnerType(inner))
+		{
+			return false;
+		}
+
+		return expr is BorrowExpressionSyntax;
+	}
 
 	/// <summary>
 	/// Syntactic heuristic for RHS expressions that can never be an Option themselves, so wrapping
-	/// them in 'Option<T> { Some: ... }' can never double-wrap: literals, struct initializers and
+	/// them in 'Option&lt;T&gt; { Some: ... }' can never double-wrap: literals, struct initializers and
 	/// default(...). Identifiers, calls, member accesses etc. are left for the binder to check.
 	/// </summary>
-	private static bool IsPlainValue(ExpressionSyntax? expr) => expr switch
+	private static bool IsPlainValue(ExpressionSyntax? expr)
 	{
-		IntegerLiteralExpressionSyntax or DoubleLiteralExpressionSyntax or StringLiteralExpressionSyntax
-			or CharacterLiteralExpressionSyntax or BooleanLiteralExpressionSyntax
-			or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax => true,
-		StructInitializationExpressionSyntax si => !IsExplicitOptionType(si.StructTypeName),
-		DefaultExpressionSyntax d => d.TypeName is not null && !IsExplicitOptionType(d.TypeName) && !d.TypeName.EndsWith('?'),
-		_ => false,
-	};
-
-	/// <summary>
-	/// True when a type name refers to an explicit Option<...> (i.e. the value is already an option and must not be wrapped again inside a 'T?' local).
-	/// </summary>
-	private static bool IsExplicitOptionType(string? typeName)
-		=> typeName == "Option" || (typeName?.StartsWith("Option<", StringComparison.Ordinal) ?? false);
-
-	/// <summary>Builds 'Option<T> { Some: value }' as an explicit tagged-union construction.</summary>
-	private static StructInitializationExpressionSyntax BuildSome(ExpressionSyntax value, string optionTypeName) =>
-		new(value.Span, optionTypeName, [new MemberInitializerSyntax(value.Span, "Some", value)]);
-
-	private void TrackLocal(string name, string? originalType)
-	{
-		if (IsOptionRoot(originalType) && !originalType![..^1].Equals("void", StringComparison.Ordinal))
+		return expr switch
 		{
-			var inner = originalType[..^1];
-			_optionLocals[name] = inner;
-		}
-		else if (_optionLocals.ContainsKey(name))
-		{
-			_optionLocals.Remove(name);
-		}
+			IntegerLiteralExpressionSyntax
+				or DoubleLiteralExpressionSyntax
+				or StringLiteralExpressionSyntax
+				or CharacterLiteralExpressionSyntax
+				or BooleanLiteralExpressionSyntax
+				or ArrayInitializationExpressionSyntax
+				or ArrayReplicationExpressionSyntax => true,
+			StructInitializationExpressionSyntax structInitialization => !IsExplicitOptionType(structInitialization.StructTypeName),
+			DefaultExpressionSyntax defaultExpression => IsNamedNonOptionType(defaultExpression.TypeName),
+			_ => false,
+		};
 	}
 
+	/// <summary>
+	/// Checks whether a default type name is present and does not already name an option or optional type.
+	/// </summary>
+	private static bool IsNamedNonOptionType(string? typeName)
+	{
+		if (typeName is null)
+		{
+			return false;
+		}
+
+		if (IsExplicitOptionType(typeName))
+		{
+			return false;
+		}
+
+		return !typeName.EndsWith('?');
+	}
+
+	/// <summary>
+	/// Checks whether a type name refers to an explicit Option&lt;...&gt; (i.e. the value is already an option and must not be wrapped again inside a 'T?' local).
+	/// </summary>
+	private static bool IsExplicitOptionType(string? typeName)
+	{
+		if (typeName == "Option")
+		{
+			return true;
+		}
+
+		return typeName?.StartsWith("Option<", StringComparison.Ordinal) ?? false;
+	}
+
+	/// <summary>
+	/// Builds <c>Option&lt;T&gt; { Some: value }</c> as an explicit tagged-union construction.
+	/// </summary>
+	private static StructInitializationExpressionSyntax BuildSome(ExpressionSyntax value, string optionTypeName)
+	{
+		return new StructInitializationExpressionSyntax(
+			value.Span,
+			optionTypeName,
+			[new MemberInitializerSyntax(value.Span, "Some", value)]);
+	}
+
+	/// <summary>
+	/// Records or clears the optional inner type mapping for a declared local or global name.
+	/// </summary>
+	private void TrackLocal(string name, string? originalType)
+	{
+		if (!IsOptionRoot(originalType))
+		{
+			_optionLocals.Remove(name);
+
+			return;
+		}
+
+		var inner = originalType![..^1];
+		if (inner.Equals("void", StringComparison.Ordinal))
+		{
+			_optionLocals.Remove(name);
+
+			return;
+		}
+
+		_optionLocals[name] = inner;
+	}
+
+	/// <summary>
+	/// Reports a diagnostic through the shared sink with the file context attached.
+	/// </summary>
 	private void Report(TextSpan span, string diagnosticId, string message)
 	{
 		_diagnostics.Report(_fileContext, span, message, diagnosticId);

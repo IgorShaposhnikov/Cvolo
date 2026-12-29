@@ -7,6 +7,9 @@ namespace Cvolo.Observability;
 /// </summary>
 public sealed class SequenceAllocator(long firstSequence = 1)
 {
+	/// <summary>
+	/// Last sequence number handed out; starts one below the first assigned value.
+	/// </summary>
 	private long _current = firstSequence - 1;
 
 	/// <summary>

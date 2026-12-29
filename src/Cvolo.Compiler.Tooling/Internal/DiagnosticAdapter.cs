@@ -12,6 +12,15 @@ internal static class DiagnosticAdapter
 	/// Converts every diagnostic in <paramref name="bag"/>. Diagnostics whose source file has no
 	/// matching <see cref="DocumentId"/> in <paramref name="docByFilePath"/> are omitted.
 	/// </summary>
+	/// <param name="bag">
+	/// The compiler diagnostics to convert.
+	/// </param>
+	/// <param name="docByFilePath">
+	/// The mapping from compiler source paths to tooling document identifiers.
+	/// </param>
+	/// <returns>
+	/// The converted diagnostics that have a resolvable document and valid source span.
+	/// </returns>
 	public static IReadOnlyList<Diagnostic> ConvertDiagnostics(DiagnosticBag bag, Dictionary<string, DocumentId> docByFilePath)
 	{
 		var result = new List<Diagnostic>();
@@ -20,12 +29,27 @@ internal static class DiagnosticAdapter
 		{
 			var converted = ConvertSingle(diag, docByFilePath);
 			if (converted is not null)
+			{
 				result.Add(converted);
+			}
 		}
 
 		return result;
 	}
 
+	/// <summary>
+	/// Converts one compiler diagnostic when its source file maps to a document and its span fits
+	/// within the compiler source text.
+	/// </summary>
+	/// <param name="coreDiag">
+	/// The compiler diagnostic to convert.
+	/// </param>
+	/// <param name="docByFilePath">
+	/// The mapping from compiler source paths to tooling document identifiers.
+	/// </param>
+	/// <returns>
+	/// The converted diagnostic, or <see langword="null"/> when the file or span cannot be mapped.
+	/// </returns>
 	private static Diagnostic? ConvertSingle(Core.Diagnostics.Diagnostic coreDiag, Dictionary<string, DocumentId> docByFilePath)
 	{
 		if (!docByFilePath.TryGetValue(coreDiag.Context.FilePath, out var docId))
@@ -37,7 +61,17 @@ internal static class DiagnosticAdapter
 		var start = coreDiag.Span.Start;
 		var length = coreDiag.Span.Length;
 		var sourceLength = coreDiag.Context.Source.Length;
-		if (start < 0 || length < 0 || start > sourceLength || length > sourceLength - start)
+
+		if (start < 0)
+			return null;
+
+		if (length < 0)
+			return null;
+
+		if (start > sourceLength)
+			return null;
+
+		if (length > sourceLength - start)
 			return null;
 
 		var severity = MapSeverity(coreDiag.Severity);
@@ -53,6 +87,15 @@ internal static class DiagnosticAdapter
 			[]);
 	}
 
+	/// <summary>
+	/// Maps a compiler diagnostic severity onto the tooling severity model.
+	/// </summary>
+	/// <param name="severity">
+	/// The compiler severity to map.
+	/// </param>
+	/// <returns>
+	/// The corresponding tooling severity.
+	/// </returns>
 	private static DiagnosticSeverity MapSeverity(Core.Diagnostics.DiagnosticSeverity severity)
 	{
 		return severity switch

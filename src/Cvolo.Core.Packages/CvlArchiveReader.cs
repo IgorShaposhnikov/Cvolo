@@ -13,11 +13,27 @@ namespace Cvolo.Core.Packages;
 /// </summary>
 public sealed class CvlArchiveReader
 {
-	private const ulong MaxContainerSize = 2UL * 1024 * 1024 * 1024; // 2 GiB
+	/// <summary>
+	/// Maximum accepted physical container size (2 GiB).
+	/// </summary>
+	private const ulong MaxContainerSize = 2UL * 1024 * 1024 * 1024;
+
+	/// <summary>
+	/// Maximum number of physical sectors allowed by the container format.
+	/// </summary>
 	private const ulong MaxSectors = 64;
+
+	/// <summary>
+	/// Alignment unit for headers, index tables, signatures, and sector payloads.
+	/// </summary>
 	private const uint PageSize = 4096;
 
-	private CvlArchiveReader() { }
+	/// <summary>
+	/// Prevents instantiation; all archive access goes through <see cref="Read"/>.
+	/// </summary>
+	private CvlArchiveReader()
+	{
+	}
 
 	/// <summary>
 	/// Opens, structurally validates, and cryptographically verifies a .cvlib archive.
@@ -27,13 +43,35 @@ public sealed class CvlArchiveReader
 	/// verification is enabled, <paramref name="allowUnsigned"/> permits an all-zero signature
 	/// block while still enforcing structural and Merkle verification.
 	/// </summary>
+	/// <param name="path">
+	/// Path to the .cvlib archive to open.
+	/// </param>
+	/// <param name="skipMerkleHashVerification">
+	/// When <see langword="true"/>, skips recomputing the full BLAKE3 Merkle tree.
+	/// </param>
+	/// <param name="verifySignature">
+	/// When <see langword="false"/>, skips Ed25519 signature verification entirely.
+	/// </param>
+	/// <param name="allowUnsigned">
+	/// When <see langword="true"/>, an all-zero signature block is accepted instead of rejected.
+	/// </param>
+	/// <returns>
+	/// A validated, memory-mapped archive that owns the underlying mapping until disposed.
+	/// </returns>
+	/// <exception cref="CvlFormatException">
+	/// The container violates a structural or integrity rule of the CVLF format.
+	/// </exception>
 	public static unsafe CvlArchive Read(string path, bool skipMerkleHashVerification = false, bool verifySignature = true, bool allowUnsigned = false)
 	{
 		var fileInfo = new FileInfo(path);
 
 		// 1. physical size >= a single 4096-byte page.
 		if (fileInfo.Length < PageSize)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 0, "File size is smaller than a single 4096-byte page.");
+		{
+			var message = "File size is smaller than a single 4096-byte page.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 0, message);
+		}
 
 		using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
@@ -43,53 +81,97 @@ public sealed class CvlArchiveReader
 
 		// 4. Magic bytes match.
 		if (!headerBytes.AsSpan(0, 6).SequenceEqual(CvlArchiveHeader.ExpectedMagic))
-			throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 0, "Invalid magic bytes. Not a .cvlib archive.");
+		{
+			var message = "Invalid magic bytes. Not a .cvlib archive.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 0, message);
+		}
 
 		// 5. Reserved header bytes must be strictly zero.
 		for (var i = 0; i < 6; i++)
 		{
 			if (header.Reserved[i] != 0)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 10 + i, "Reserved header bytes must be zero.");
+			{
+				var message = "Reserved header bytes must be zero.";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.HeaderMalformed, 10 + i, message);
+			}
 		}
 
 		// 2. Header FileSize must equal the physical file length.
 		if (header.FileSize != (ulong)fileInfo.Length)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.FileSizeMismatch, 72, $"Header FileSize ({header.FileSize}) mismatches physical file size ({fileInfo.Length}).");
+		{
+			var message = $"Header FileSize ({header.FileSize}) mismatches physical file size ({fileInfo.Length}).";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.FileSizeMismatch, 72, message);
+		}
 
 		// 3. Container size limit.
 		if (header.FileSize > MaxContainerSize)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.FileSizeMismatch, 72, "File size exceeds the 2 GiB maximum container limit.");
+		{
+			var message = "File size exceeds the 2 GiB maximum container limit.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.FileSizeMismatch, 72, message);
+		}
 
 		// 6. MerkleIndexTableOffset page-aligned and >= 4096.
 		if (header.MerkleIndexTableOffset < PageSize || header.MerkleIndexTableOffset % PageSize != 0)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 16, "MerkleIndexTableOffset must be page-aligned and >= 4096.");
+		{
+			var message = "MerkleIndexTableOffset must be page-aligned and >= 4096.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 16, message);
+		}
 
 		// 7. SignatureOffset page-aligned and >= 4096.
 		if (header.SignatureOffset < PageSize || header.SignatureOffset % PageSize != 0)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, "SignatureOffset must be page-aligned and >= 4096.");
+		{
+			var message = "SignatureOffset must be page-aligned and >= 4096.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, message);
+		}
 
 		// Signatures must not be able to wrap the offset arithmetic.
 		if (header.SignatureOffset > header.FileSize)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, "SignatureOffset lies beyond the end of the file.");
+		{
+			var message = "SignatureOffset lies beyond the end of the file.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, message);
+		}
 
 		// 8. Signature block (96 bytes) must fit inside the file.
 		if (header.SignatureOffset + 96 > header.FileSize)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, "Signature block extends beyond the end of the file.");
+		{
+			var message = "Signature block extends beyond the end of the file.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, message);
+		}
 
 		// 9. SectorCount limit.
 		if (header.SectorCount > MaxSectors)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 64, $"SectorCount ({header.SectorCount}) exceeds the maximum allowed ({MaxSectors}).");
+		{
+			var message = $"SectorCount ({header.SectorCount}) exceeds the maximum allowed ({MaxSectors}).";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 64, message);
+		}
 
 		// The index table must not overlap the signature block.
 		if (header.SignatureOffset < header.MerkleIndexTableOffset)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, "SignatureOffset cannot precede MerkleIndexTableOffset.");
+		{
+			var message = "SignatureOffset cannot precede MerkleIndexTableOffset.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 24, message);
+		}
 
 		var indexTableSize = header.SectorCount * 32;
 
 		// 10. Index table must fit in the reserved region before the signature block.
 		var availableIndexSpace = (header.SignatureOffset - header.MerkleIndexTableOffset + (PageSize - 1)) & ~(PageSize - 1);
 		if (indexTableSize > availableIndexSpace)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 16, "Index table size overflows the reserved space before the signature block.");
+		{
+			var message = "Index table size overflows the reserved space before the signature block.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 16, message);
+		}
 
 		// Read the index table.
 		fs.Position = (long)header.MerkleIndexTableOffset;
@@ -108,19 +190,35 @@ public sealed class CvlArchiveReader
 
 			// 11. Index-entry reserved bytes must be strictly zero (§1.8).
 			if (entry.Reserved != 0)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} reserved bytes must be zero.");
+			{
+				var message = $"Sector {i + 1} reserved bytes must be zero.";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+			}
 
 			// 11. Every entry offset is page-aligned.
 			if (entry.Offset % PageSize != 0)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} offset is not page-aligned.");
+			{
+				var message = $"Sector {i + 1} offset is not page-aligned.";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+			}
 
 			// 11. Every entry offset must start after the signature block.
 			if (entry.Offset < header.SignatureOffset + 96)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} offset overlaps the header/signature blocks.");
+			{
+				var message = $"Sector {i + 1} offset overlaps the header/signature blocks.";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+			}
 
 			// 12. Offsets must be monotonically non-decreasing.
 			if (entry.Offset < previousOffset)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorOverlap, entryBase, $"Sector {i + 1} offset is out-of-order (decreases relative to the preceding sector).");
+			{
+				var message = $"Sector {i + 1} offset is out-of-order (decreases relative to the preceding sector).";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorOverlap, entryBase, message);
+			}
 
 			previousOffset = entry.Offset;
 
@@ -128,24 +226,40 @@ public sealed class CvlArchiveReader
 			// at or before FileSize. Keeping this outside the Length > 0 branch avoids
 			// accepting an empty marker whose offset points beyond the physical container.
 			if (entry.Offset > header.FileSize)
-				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} offset lies beyond FileSize.");
+			{
+				var message = $"Sector {i + 1} offset lies beyond FileSize.";
+
+				throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+			}
 
 			if (entry.Length > 0)
 			{
 				// Check the logical payload before alignment so hostile ulong lengths cannot
 				// overflow either addition below. FileSize is capped at 2 GiB.
 				if (entry.Length > header.FileSize - entry.Offset)
-					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} payload extends beyond FileSize.");
+				{
+					var message = $"Sector {i + 1} payload extends beyond FileSize.";
+
+					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+				}
 
 				var alignedLength = (entry.Length + (PageSize - 1)) & ~(PageSize - 1);
 
 				// 11. The padded payload must fit inside the file.
 				if (alignedLength > header.FileSize - entry.Offset)
-					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, $"Sector {i + 1} padded payload extends beyond FileSize.");
+				{
+					var message = $"Sector {i + 1} padded payload extends beyond FileSize.";
+
+					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, entryBase, message);
+				}
 
 				// 12. Non-empty sectors must not overlap.
 				if (entry.Offset < previousNonEmptyEnd)
-					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorOverlap, entryBase, $"Sector {i + 1} overlaps the previous non-empty sector.");
+				{
+					var message = $"Sector {i + 1} overlaps the previous non-empty sector.";
+
+					throw new CvlFormatException(CvlFormatDiagnosticIds.SectorOverlap, entryBase, message);
+				}
 
 				previousNonEmptyEnd = entry.Offset + alignedLength;
 			}
@@ -153,16 +267,19 @@ public sealed class CvlArchiveReader
 
 		// 13. Parse and validate the slice manifest before any mmap/view is created (§1.7).
 		if (sectors.Length == 0)
-			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 64, "A .cvlib must contain Sector 1 metadata.");
+		{
+			var message = "A .cvlib must contain Sector 1 metadata.";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.SectorBoundsInvalid, 64, message);
+		}
 
 		var s1Entry = sectors[0];
 		var maxSector1Length = 4UL + CvlSliceManifest.MaxManifestSize + CvlSliceManifest.MaxLayoutMetadataSize;
 		if (s1Entry.Length > maxSector1Length)
 		{
-			throw new CvlFormatException(
-				CvlFormatDiagnosticIds.ManifestTooLarge,
-				(long)s1Entry.Offset,
-				$"Sector 1 payload ({s1Entry.Length} bytes) exceeds the maximum manifest + layout metadata size ({maxSector1Length} bytes).");
+			var message = $"Sector 1 payload ({s1Entry.Length} bytes) exceeds the maximum manifest + layout metadata size ({maxSector1Length} bytes).";
+
+			throw new CvlFormatException(CvlFormatDiagnosticIds.ManifestTooLarge, (long)s1Entry.Offset, message);
 		}
 
 		var sector1Bytes = new byte[checked((int)s1Entry.Length)];
@@ -186,23 +303,24 @@ public sealed class CvlArchiveReader
 
 			if (verifySignature)
 			{
-				if (isUnsigned)
+				if (isUnsigned && !allowUnsigned)
 				{
-					if (!allowUnsigned)
-					{
-						var isStripSource = sectors.Length >= 5 && sectors[4].Length == 0;
-						var diagnosticId = isStripSource ? CvlFormatDiagnosticIds.FatalStripSource : CvlFormatDiagnosticIds.BitcodeTampered;
-						throw new CvlFormatException(diagnosticId, (long)header.SignatureOffset, "Archive is unsigned.");
-					}
+					var diagnosticId = ResolveIntegrityDiagnosticId(sectors);
+					var message = "Archive is unsigned.";
+
+					throw new CvlFormatException(diagnosticId, (long)header.SignatureOffset, message);
 				}
-				else
+
+				if (!isUnsigned)
 				{
 					VerifySignature(basePtr, header, sectors);
 				}
 			}
 
 			if (!skipMerkleHashVerification)
+			{
 				VerifyMerkleTree(basePtr, header, sectors);
+			}
 
 			return new CvlArchive(mmf, accessor, basePtr, header, sectors, manifest, isUnsigned);
 		}
@@ -211,10 +329,26 @@ public sealed class CvlArchiveReader
 			accessor.SafeMemoryMappedViewHandle.ReleasePointer();
 			accessor.Dispose();
 			mmf.Dispose();
+
 			throw;
 		}
 	}
 
+	/// <summary>
+	/// Verifies the Ed25519 signature over the 32-byte Merkle root and raises a format diagnostic on failure.
+	/// </summary>
+	/// <param name="basePtr">
+	/// Pointer to the mapped archive bytes.
+	/// </param>
+	/// <param name="header">
+	/// The validated container header carrying the signature offset and Merkle root.
+	/// </param>
+	/// <param name="sectors">
+	/// The validated sector table, used to choose the strip-source diagnostic when applicable.
+	/// </param>
+	/// <exception cref="CvlFormatException">
+	/// The signature block does not contain a valid Ed25519 signature over the Merkle root.
+	/// </exception>
 	private static unsafe void VerifySignature(byte* basePtr, CvlArchiveHeader header, CvlSectorIndexEntry[] sectors)
 	{
 		var sigBlock = new ReadOnlySpan<byte>(basePtr + header.SignatureOffset, 96);
@@ -223,6 +357,7 @@ public sealed class CvlArchiveReader
 		var rootHashSpan = new ReadOnlySpan<byte>(header.MerkleRootHash, 32);
 
 		bool isValid;
+
 		try
 		{
 			var algorithm = SignatureAlgorithm.Ed25519;
@@ -231,18 +366,34 @@ public sealed class CvlArchiveReader
 		}
 		catch
 		{
+			// Key import and signature verification can fail on malformed key material; treat that as an invalid signature.
 			isValid = false;
 		}
 
 		if (!isValid)
 		{
-			var isStripSource = sectors.Length >= 5 && sectors[4].Length == 0;
-			var diagnosticId = isStripSource ? CvlFormatDiagnosticIds.FatalStripSource : CvlFormatDiagnosticIds.BitcodeTampered;
+			var diagnosticId = ResolveIntegrityDiagnosticId(sectors);
+			var message = "Ed25519 signature verification failed.";
 
-			throw new CvlFormatException(diagnosticId, (long)header.SignatureOffset, "Ed25519 signature verification failed.");
+			throw new CvlFormatException(diagnosticId, (long)header.SignatureOffset, message);
 		}
 	}
 
+	/// <summary>
+	/// Recomputes the BLAKE3 Merkle tree over the header and every sector page and compares it to the header root.
+	/// </summary>
+	/// <param name="basePtr">
+	/// Pointer to the mapped archive bytes.
+	/// </param>
+	/// <param name="header">
+	/// The validated container header carrying the expected Merkle root.
+	/// </param>
+	/// <param name="sectors">
+	/// The validated sector table whose payload pages are hashed.
+	/// </param>
+	/// <exception cref="CvlFormatException">
+	/// The recomputed Merkle root does not match the root stored in the header.
+	/// </exception>
 	private static unsafe void VerifyMerkleTree(byte* basePtr, CvlArchiveHeader header, CvlSectorIndexEntry[] sectors)
 	{
 		var leaves = new List<byte[]>();
@@ -262,6 +413,7 @@ public sealed class CvlArchiveReader
 			if (sector.Length == 0)
 			{
 				leaves.Add(HashEmptyLeaf(sectorId));
+
 				continue;
 			}
 
@@ -293,27 +445,59 @@ public sealed class CvlArchiveReader
 
 		if (!computedRoot.AsSpan().SequenceEqual(expectedRoot))
 		{
-			var isStripSource = sectors.Length >= 5 && sectors[4].Length == 0;
-			var diagnosticId = isStripSource ? CvlFormatDiagnosticIds.FatalStripSource : CvlFormatDiagnosticIds.BitcodeTampered;
+			var diagnosticId = ResolveIntegrityDiagnosticId(sectors);
+			var message = "BLAKE3 Merkle root verification failed. The payload has been tampered with.";
 
-			throw new CvlFormatException(diagnosticId, 32, "BLAKE3 Merkle root verification failed. The payload has been tampered with.");
+			throw new CvlFormatException(diagnosticId, 32, message);
 		}
 	}
 
-	private static byte[] HashBytes(ReadOnlySpan<byte> data) => Hasher.Hash(data).AsSpan().ToArray();
+	/// <summary>
+	/// Computes a BLAKE3-256 hash of a byte span as a standalone array for Merkle leaf storage.
+	/// </summary>
+	/// <param name="data">
+	/// The bytes to hash; the input span is not retained.
+	/// </param>
+	/// <returns>
+	/// A new 32-byte array containing the hash.
+	/// </returns>
+	private static byte[] HashBytes(ReadOnlySpan<byte> data)
+	{
+		return Hasher.Hash(data).AsSpan().ToArray();
+	}
 
+	/// <summary>
+	/// Computes the domain-separated marker leaf for an empty sector.
+	/// </summary>
+	/// <param name="sectorId">
+	/// The 1-indexed physical sector identifier encoded in the marker.
+	/// </param>
+	/// <returns>
+	/// A new 32-byte array containing the hash of the 8-byte marker.
+	/// </returns>
 	private static byte[] HashEmptyLeaf(uint sectorId)
 	{
 		var marker = new byte[8];
 		BinaryPrimitives.WriteUInt32LittleEndian(marker.AsSpan(4, 4), sectorId);
+
 		return HashBytes(marker);
 	}
 
+	/// <summary>
+	/// Reduces the flat leaf vector into a balanced binary Merkle root, promoting an odd trailing node unchanged.
+	/// </summary>
+	/// <param name="leaves">
+	/// The leaf hashes in tree order; must contain at least the header leaf.
+	/// </param>
+	/// <returns>
+	/// The 32-byte Merkle root.
+	/// </returns>
 	private static byte[] ComputeRoot(List<byte[]> leaves)
 	{
 		while (leaves.Count > 1)
 		{
 			var nextLevel = new List<byte[]>((leaves.Count + 1) / 2);
+
 			for (var i = 0; i < leaves.Count; i += 2)
 			{
 				if (i + 1 < leaves.Count)
@@ -328,9 +512,44 @@ public sealed class CvlArchiveReader
 					nextLevel.Add(leaves[i]);
 				}
 			}
+
 			leaves = nextLevel;
 		}
 
 		return leaves[0];
+	}
+
+	/// <summary>
+	/// Selects the diagnostic identifier for an unsigned or tampered archive.
+	/// </summary>
+	/// <param name="sectors">
+	/// The validated sector table, inspected to detect a stripped source sector.
+	/// </param>
+	/// <returns>
+	/// The strip-source diagnostic when Sector 5 is empty; otherwise the bitcode-tampered diagnostic.
+	/// </returns>
+	private static string ResolveIntegrityDiagnosticId(CvlSectorIndexEntry[] sectors)
+	{
+		if (HasStrippedSource(sectors))
+			return CvlFormatDiagnosticIds.FatalStripSource;
+
+		return CvlFormatDiagnosticIds.BitcodeTampered;
+	}
+
+	/// <summary>
+	/// Checks whether the archive has a present Sector 5 whose length is zero, indicating stripped source.
+	/// </summary>
+	/// <param name="sectors">
+	/// The validated sector table.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when at least five sectors exist and Sector 5 is empty; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasStrippedSource(CvlSectorIndexEntry[] sectors)
+	{
+		if (sectors.Length < 5)
+			return false;
+
+		return sectors[4].Length == 0;
 	}
 }

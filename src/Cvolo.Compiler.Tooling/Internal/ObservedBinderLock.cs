@@ -9,6 +9,11 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class ObservedBinderLock
 {
+	/// <summary>
+	/// Runs <paramref name="body"/> through the shared host observation gate.
+	/// </summary>
 	internal static T Run<T>(ICompilerObserver observer, object gate, string stage, Func<T> body)
-		=> HostObservationGate.Run(observer, gate, stage, body);
+	{
+		return HostObservationGate.Run(observer, gate, stage, body);
+	}
 }

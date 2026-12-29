@@ -6,12 +6,19 @@ namespace Cvolo.Observability.Abstractions;
 /// </summary>
 public enum EventPriority
 {
-	/// <summary>Causality-critical, small-volume: session/recording transitions, request terminal outcomes, loss markers.</summary>
+	/// <summary>
+	/// Causality-critical, small-volume events: session/recording transitions, request terminal
+	/// outcomes, and loss markers.
+	/// </summary>
 	P0 = 0,
 
-	/// <summary>Normal operation/phase events and decision provenance.</summary>
+	/// <summary>
+	/// Normal operation/phase events and decision provenance.
+	/// </summary>
 	P1 = 1,
 
-	/// <summary>Verbose/detailed diagnostics safe to lose under pressure; loss must still be counted.</summary>
+	/// <summary>
+	/// Verbose/detailed diagnostics safe to lose under pressure; loss must still be counted.
+	/// </summary>
 	P2 = 2,
 }

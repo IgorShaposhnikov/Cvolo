@@ -10,11 +10,26 @@ namespace Cvolo.Core.AST.Expressions;
 /// </summary>
 public sealed class IntegerLiteralExpressionSyntax(TextSpan span, ulong value, string? literalType = null) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of an integer literal expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.IntegerLiteralExpression;
 
+	/// <summary>
+	/// The magnitude of the integer literal.
+	/// </summary>
 	public ulong Value { get; } = value;
 
+	/// <summary>
+	/// The explicit literal type suffix, or null when the type is inferred from range.
+	/// </summary>
 	public string? LiteralType { get; } = literalType;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [];
+	/// <summary>
+	/// Integer literals have no child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [];
+	}
 }

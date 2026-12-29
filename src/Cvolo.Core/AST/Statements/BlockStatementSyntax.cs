@@ -3,10 +3,19 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Statements;
 
+/// <summary>
+/// A statement block enclosed in braces, with provenance metadata for deferred cleanup copies.
+/// </summary>
 public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode> statements) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a block statement.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.BlockStatement;
 
+	/// <summary>
+	/// The statements contained in the block in source order.
+	/// </summary>
 	public IReadOnlyList<SyntaxNode> Statements { get; } = statements;
 
 	/// <summary>
@@ -15,6 +24,9 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 	/// </summary>
 	public DeferSite? DeferredAction { get; init; }
 
+	/// <summary>
+	/// True when the block is the body of a defer registration.
+	/// </summary>
 	public bool IsDeferRegistration { get; init; }
 
 	/// <summary>
@@ -35,7 +47,13 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 	/// </summary>
 	public int? StreamInterpolationSegmentCount { get; init; }
 
-	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
+	/// <summary>
+	/// Returns the statements in the block as child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return Statements;
+	}
 }
 
 /// <summary>
@@ -62,6 +80,10 @@ public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLab
 	/// The ordinal selects the matching exit copy after popping a registration.
 	/// </summary>
 	public DeferStack? Stack { get; init; }
+
+	/// <summary>
+	/// Position of this registration within its owning defer stack.
+	/// </summary>
 	public int StackIndex { get; init; }
 }
 

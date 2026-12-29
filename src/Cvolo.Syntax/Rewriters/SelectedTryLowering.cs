@@ -30,6 +30,10 @@ public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw,
 	public bool ConsumeOwnedError { get; init; }
 }
 
+/// <summary>
+/// One selected catch clause from the semantic try plan, carrying its source
+/// clause and the error key and variant selected for dispatch.
+/// </summary>
 public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false)
 {
 	/// <summary>
@@ -38,6 +42,10 @@ public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey
 	public bool ConsumeOwnedBinding { get; init; }
 }
 
+/// <summary>
+/// Complete selected try plan input: the source start, checked steps, catch
+/// clauses, and canonical error type spellings used by lowering.
+/// </summary>
 public sealed record SelectedTryLowering(int SourceStart, IReadOnlyDictionary<CallExpressionSyntax, SelectedTryStep> Steps,
 	IReadOnlyList<SelectedTryCatch> Catches, IReadOnlyDictionary<string, string> ErrorTypes);
 
@@ -76,7 +84,6 @@ public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDi
 /// the compatibility fail flag, error tag and payload slots.
 /// </summary>
 public sealed record SelectedTryHandler(string? ErrorKey, bool CoversError, ExpressionSyntax? Condition, BlockStatementSyntax Body);
-
 
 /// <summary>
 /// Ordered compatibility operations of one selected catch seam. The first

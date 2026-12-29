@@ -61,8 +61,9 @@ public static class TimelineAnalysis
 
 			if (IsForeignClockDomain(candidate, span))
 			{
-				// never subtract across clock domains
+				// Never subtract across clock domains.
 				ignoredChildren++;
+
 				continue;
 			}
 
@@ -137,6 +138,7 @@ public static class TimelineAnalysis
 		foreach (var interval in all)
 		{
 			byId[interval.OperationId] = interval;
+
 			if (interval.ParentOperationId is { } parent)
 			{
 				if (!children.TryGetValue(parent, out var list))
@@ -250,6 +252,7 @@ public static class TimelineAnalysis
 		for (var i = 1; i < spans.Count; i++)
 		{
 			var (start, end) = spans[i];
+
 			if (start > curEnd)
 			{
 				total += curEnd - curStart;

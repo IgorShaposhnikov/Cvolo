@@ -5,12 +5,28 @@ using Cvolo.Packaging;
 
 namespace Cvolo.Commands;
 
+/// <summary>
+/// Configures the <c>run</c> command that compiles a Cvolo project and executes the output binary.
+/// </summary>
 internal sealed class RunCommand : Command
 {
+	/// <summary>
+	/// Compiler driver that builds and launches the program.
+	/// </summary>
 	private readonly ICompilerDriver _compilerDriver;
+
+	/// <summary>
+	/// Package restore service that ensures dependency artifacts are available before compiling.
+	/// </summary>
 	private readonly PackageBuildRestoreService _buildRestore;
 
-	public RunCommand(ICompilerDriver compilerDriver, PackageBuildRestoreService buildRestore) : base("run", "Compiles your Cvolo project and immediately executes the output binary.")
+	/// <summary>
+	/// Creates the run command and registers its argument, options, and action.
+	/// </summary>
+	public RunCommand(
+		ICompilerDriver compilerDriver,
+		PackageBuildRestoreService buildRestore)
+		: base("run", "Compiles your Cvolo project and immediately executes the output binary.")
 	{
 		_compilerDriver = compilerDriver;
 		_buildRestore = buildRestore;
@@ -57,7 +73,12 @@ internal sealed class RunCommand : Command
 		Add(noRestoreOption);
 		Add(debugOption);
 
-		SetAction(parseResult =>
+		SetAction(ExecuteRunCommand);
+
+		// <summary>
+		// Isolates the command action from option registration, prepares dependencies, and runs the compiled program.
+		// </summary>
+		int ExecuteRunCommand(ParseResult parseResult)
 		{
 			var path = parseResult.GetValue(pathArg)!;
 			var optLevel = parseResult.GetValue(optOption) ?? "Os";
@@ -80,14 +101,23 @@ internal sealed class RunCommand : Command
 			var noRestoreVal = parseResult.GetValue(noRestoreOption);
 			var debugVal = parseResult.GetValue(debugOption);
 			var verifiedVal = false;
+
 			if (verboseVal)
 			{
 				warnVal = true;
 			}
 
-			if (!DebugOptionResolver.TryResolve(debugVal, parseResult, optOption, optLevel, configurationVal, out var resolvedOptLevel, out var debugOptionError))
+			if (!DebugOptionResolver.TryResolve(
+				debugVal,
+				parseResult,
+				optOption,
+				optLevel,
+				configurationVal,
+				out var resolvedOptLevel,
+				out var debugOptionError))
 			{
 				DebugOptionResolver.Report(debugOptionError!);
+
 				return 1;
 			}
 
@@ -96,56 +126,107 @@ internal sealed class RunCommand : Command
 			try
 			{
 				var restore = _buildRestore.RestoreIfRequired(path, noRestoreVal);
-				if (restore is not null && (restore.LockFileUpdated || restore.InstalledPackages > 0))
-					Console.WriteLine($"{AnsiConsoleStyle.Header("Restored packages:")} {AnsiConsoleStyle.Value(restore.InstalledPackages.ToString())} installed, {AnsiConsoleStyle.Value(restore.CachedPackages.ToString())} cached.");
+				if (restore is not null)
+				{
+					if (restore.LockFileUpdated || restore.InstalledPackages > 0)
+					{
+						var restoreSummary = $"{AnsiConsoleStyle.Header("Restored packages:")} {AnsiConsoleStyle.Value(restore.InstalledPackages.ToString())} installed, {AnsiConsoleStyle.Value(restore.CachedPackages.ToString())} cached.";
+						Console.WriteLine(restoreSummary);
+					}
+				}
 
 				ProjectBuildGraph? projectGraph = null;
 				string? projectBuildKey = null;
 				var useProjectReferenceArtifacts = false;
 				var managedInspection = emitHirVal || emitMirVal || emitCfgVal;
-				if (!emitLoweredVal && !managedInspection && ProjectBuildGraph.TryLoad(path, out projectGraph) && projectGraph is not null)
+				if (!emitLoweredVal && !managedInspection)
 				{
-					projectBuildKey = string.Join("|",
-						"build-v2",
-						$"configuration={configurationVal}",
-						$"opt={optLevel}",
-						$"nowarn={noWarnVal ?? string.Empty}",
-						$"legacyVisibility={legacyVisibilityVal}",
-						$"strictOption={strictOptionVal}",
-						$"noTbaa={noTbaaVal}",
-						$"freestanding={freestandingVal}",
-						$"target={targetOsVal ?? "host"}",
-						$"checkedFfiBounds={checkedFfiBoundsVal}",
-						$"debug={debugVal}",
-						$"verified={verifiedVal}");
-					var plan = ProjectBuildPlan.Create(projectGraph, projectBuildKey, configurationVal);
-					var projectReferences = ProjectReferenceBuildPipeline.Prepare(projectGraph, plan, projectBuildKey, configurationVal, verboseVal);
-					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
+					if (ProjectBuildGraph.TryLoad(path, out projectGraph))
+					{
+						if (projectGraph is not null)
+						{
+							projectBuildKey = string.Join(
+								"|",
+								"build-v2",
+								$"configuration={configurationVal}",
+								$"opt={optLevel}",
+								$"nowarn={noWarnVal ?? string.Empty}",
+								$"legacyVisibility={legacyVisibilityVal}",
+								$"strictOption={strictOptionVal}",
+								$"noTbaa={noTbaaVal}",
+								$"freestanding={freestandingVal}",
+								$"target={targetOsVal ?? "host"}",
+								$"checkedFfiBounds={checkedFfiBoundsVal}",
+								$"debug={debugVal}",
+								$"verified={verifiedVal}");
+							var plan = ProjectBuildPlan.Create(projectGraph, projectBuildKey, configurationVal);
+							var projectReferences = ProjectReferenceBuildPipeline.Prepare(projectGraph, plan, projectBuildKey, configurationVal, verboseVal);
+							useProjectReferenceArtifacts = projectReferences.UseArtifacts;
+						}
+					}
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal, defaultAllocator: defaultAllocatorVal, panicHandler: panicHandlerVal);
+				var exitCode = _compilerDriver.Compile(
+					path,
+					llvmOnly: false,
+					isShared: false,
+					emitIr: false,
+					optLevel,
+					checkOnly: false,
+					runAfterCompile: true,
+					verbose: verboseVal,
+					emitLowered: emitLoweredVal,
+					noWarn: noWarnVal,
+					suppressWarnings: !warnVal,
+					legacyVisibility: legacyVisibilityVal,
+					strictOption: strictOptionVal,
+					noTbaa: noTbaaVal,
+					targetOs: targetOsVal,
+					checkedFfiBounds: checkedFfiBoundsVal,
+					configuration: configurationVal,
+					useProjectReferencePackages: useProjectReferenceArtifacts,
+					freestanding: freestandingVal,
+					debug: debugVal,
+					requireVerifiedModule: verifiedVal,
+					emitHir: emitHirVal,
+					emitMir: emitMirVal,
+					emitCfg: emitCfgVal,
+					defaultAllocator: defaultAllocatorVal,
+					panicHandler: panicHandlerVal);
 				if (exitCode == 0 && projectGraph is not null && projectBuildKey is not null)
+				{
 					ProjectBuildPlan.RecordSuccessful(projectGraph, projectBuildKey, configurationVal);
+				}
+
 				return exitCode;
 			}
 			catch (PackageException ex)
 			{
 				Console.Error.WriteLine($"error {ex.Code}: {FormatPackageExceptionMessage(ex)}");
+
 				if (!string.IsNullOrWhiteSpace(ex.Detail))
+				{
 					Console.Error.WriteLine(ex.Detail);
+				}
+
 				return 1;
 			}
 			catch (Exception ex)
 			{
 				Console.Error.WriteLine($"error: {ex.Message}");
+
 				return 1;
 			}
-		});
+		}
 	}
 
+	/// <summary>
+	/// Removes a leading diagnostic code prefix from a package exception message so CLI errors do not repeat it.
+	/// </summary>
 	private static string FormatPackageExceptionMessage(PackageException ex)
 	{
 		var prefix = ex.Code + ": ";
+
 		return ex.Message.StartsWith(prefix, StringComparison.Ordinal) ? ex.Message[prefix.Length..] : ex.Message;
 	}
 }

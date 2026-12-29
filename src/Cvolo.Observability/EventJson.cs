@@ -11,7 +11,14 @@ namespace Cvolo.Observability;
 /// </summary>
 public static class EventJson
 {
+	/// <summary>
+	/// Major envelope schema version written into every serialized line.
+	/// </summary>
 	public const int SchemaVersion = 2;
+
+	/// <summary>
+	/// Minor envelope schema version written into every serialized line.
+	/// </summary>
 	public const int SchemaMinor = 1;
 
 	/// <summary>

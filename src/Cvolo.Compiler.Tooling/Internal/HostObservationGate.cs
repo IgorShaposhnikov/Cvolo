@@ -12,6 +12,25 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class HostObservationGate
 {
+	/// <summary>
+	/// Runs a host-owned critical section while recording lock acquisition and hold spans when
+	/// phase observation is enabled.
+	/// </summary>
+	/// <param name="observer">
+	/// The observer that receives lock spans.
+	/// </param>
+	/// <param name="gate">
+	/// The host-owned monitor guarding the critical section.
+	/// </param>
+	/// <param name="stage">
+	/// The stage reported with emitted lock events.
+	/// </param>
+	/// <param name="body">
+	/// The critical section body to run while holding the gate.
+	/// </param>
+	/// <returns>
+	/// The value returned by <paramref name="body"/>.
+	/// </returns>
 	internal static T Run<T>(ICompilerObserver observer, object gate, string stage, Func<T> body)
 	{
 		if (!observer.IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L1))
@@ -34,6 +53,7 @@ internal static class HostObservationGate
 		{
 			wait.Complete("acquired");
 			var holdStart = Stopwatch.GetTimestamp();
+
 			try
 			{
 				return body();

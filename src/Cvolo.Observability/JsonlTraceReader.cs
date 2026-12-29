@@ -12,106 +12,132 @@ public sealed class TraceEventRecord
 	/// One-based source line number in the JSONL input.
 	/// </summary>
 	public required int LineNumber { get; init; }
+
 	/// <summary>
 	/// Verbatim source line before JSON parsing.
 	/// </summary>
 	public required string RawJson { get; init; }
+
 	/// <summary>
 	/// Envelope schema major version read from the line.
 	/// </summary>
 	public long SchemaVersion { get; init; } = EventJson.SchemaVersion;
+
 	/// <summary>
 	/// Envelope schema minor version read from the line, or zero when absent or invalid.
 	/// </summary>
 	public long SchemaMinor { get; init; }
+
 	/// <summary>
 	/// Emitter component that produced the event, when present.
 	/// </summary>
 	public string? Emitter { get; init; }
+
 	/// <summary>
 	/// Identifier of the emitting process or writer run, when present.
 	/// </summary>
 	public string? EmitterInstanceId { get; init; }
+
 	/// <summary>
 	/// Canonical event code after legacy drop-event mapping, when present.
 	/// </summary>
 	public string? Event { get; init; }
+
 	/// <summary>
 	/// Producer-local sequence assigned at event acceptance, when present.
 	/// </summary>
 	public long? ProducerSequence { get; init; }
+
 	/// <summary>
 	/// Recording epoch in force when the event was emitted, when present.
 	/// </summary>
 	public long? RecordingEpoch { get; init; }
+
 	/// <summary>
 	/// Wall-clock UTC timestamp as recorded text, when present.
 	/// </summary>
 	public string? TimestampUtc { get; init; }
+
 	/// <summary>
 	/// Monotonic clock ticks at emit time, when present.
 	/// </summary>
 	public long? MonotonicTicks { get; init; }
+
 	/// <summary>
 	/// Identifier of the clock domain used for the monotonic timestamp, when present.
 	/// </summary>
 	public string? ClockId { get; init; }
+
 	/// <summary>
 	/// Tooling stage or pipeline phase attached to the event, when present.
 	/// </summary>
 	public string? Stage { get; init; }
+
 	/// <summary>
 	/// Structured machine outcome of the event, when present.
 	/// </summary>
 	public string? Outcome { get; init; }
+
 	/// <summary>
 	/// Structured machine reason code attached to the event, when present.
 	/// </summary>
 	public string? Reason { get; init; }
+
 	/// <summary>
 	/// Elapsed duration in microseconds, when present.
 	/// </summary>
 	public long? ElapsedUs { get; init; }
+
 	/// <summary>
 	/// Identifier of the operation span associated with the event, when present.
 	/// </summary>
 	public string? OperationId { get; init; }
+
 	/// <summary>
 	/// Identifier of the parent operation span, when present.
 	/// </summary>
 	public string? ParentOperationId { get; init; }
+
 	/// <summary>
 	/// Generated correlation identifier for one request/response exchange, when present.
 	/// </summary>
 	public string? RequestUid { get; init; }
+
 	/// <summary>
 	/// Typed protocol RPC request identifier, when present.
 	/// </summary>
 	public RpcRequestId? RpcRequestId { get; init; }
+
 	/// <summary>
 	/// Analysis-session identifier attached to semantic work, when present.
 	/// </summary>
 	public string? AnalysisId { get; init; }
+
 	/// <summary>
 	/// Snapshot identifier attached to document analysis, when present.
 	/// </summary>
 	public string? SnapshotId { get; init; }
+
 	/// <summary>
 	/// Document-session identifier shared by edits in one editing session, when present.
 	/// </summary>
 	public string? DocumentSessionId { get; init; }
+
 	/// <summary>
 	/// Document version number reported with the event, when present.
 	/// </summary>
 	public long? DocumentVersion { get; init; }
+
 	/// <summary>
 	/// Whether a documented legacy alias was resolved while reading this line.
 	/// </summary>
 	public bool UsedLegacyAlias { get; init; }
+
 	/// <summary>
 	/// Unrecognized fields preserved for minor-safe round-trips.
 	/// </summary>
 	public Dictionary<string, JsonElement> UnknownFields { get; } = [];
+
 	/// <summary>
 	/// Whether the event code was absent from the supplied catalog; never reinterpreted.
 	/// </summary>
@@ -157,26 +183,32 @@ public sealed class TraceReadResult
 	/// Parsed event records in source order, including raw records for unsupported majors.
 	/// </summary>
 	public List<TraceEventRecord> Events { get; } = [];
+
 	/// <summary>
 	/// Lines that could not be parsed as JSON objects.
 	/// </summary>
 	public List<TraceCorruption> Corrupted { get; } = [];
+
 	/// <summary>
 	/// Field-level type errors reported without dropping the containing line.
 	/// </summary>
 	public List<TraceFieldError> FieldErrors { get; } = [];
+
 	/// <summary>
 	/// Whether any line declared an unsupported schema major version.
 	/// </summary>
 	public bool UnsupportedMajor { get; set; }
+
 	/// <summary>
 	/// Highest schema minor version observed among parsed lines, when present.
 	/// </summary>
 	public long? HighestSchemaMinor { get; set; }
+
 	/// <summary>
 	/// Distinct event codes absent from the supplied catalog, when a catalog was provided.
 	/// </summary>
 	public List<string> UnknownEventNames { get; } = [];
+
 	/// <summary>
 	/// Number of legacy <c>logging.dropped</c> lines mapped to the canonical drop event.
 	/// </summary>
@@ -214,6 +246,7 @@ public sealed class TraceReadResult
 	public IReadOnlyList<(string? Emitter, long FirstMissing, long LastMissing, long Count)> SequenceGaps()
 	{
 		var gaps = new List<(string?, long, long, long)>();
+
 		foreach (var group in Events.GroupBy(evt => evt.Emitter, StringComparer.Ordinal))
 		{
 			var sequences = ObservedSequences(group);
@@ -221,6 +254,7 @@ public sealed class TraceReadResult
 				continue;
 
 			var expected = sequences[0];
+
 			foreach (var sequence in sequences)
 			{
 				if (sequence > expected)
@@ -285,7 +319,10 @@ public sealed class TraceReadResult
 /// </summary>
 public static class JsonlTraceReader
 {
-	private static readonly HashSet<string> KnownEnvelopeFields = new(StringComparer.Ordinal)
+	/// <summary>
+	/// Envelope property names recognized by the reader.
+	/// </summary>
+	private static readonly HashSet<string> _knownEnvelopeFields = new(StringComparer.Ordinal)
 	{
 		"schemaVersion", "schemaMinor", "emitter", "emitterInstanceId", "sessionId", "serverInstanceId",
 		"recordingEpoch", "producerSequence", "timestampUtc", "monotonicTicks", "clockId", "event",
@@ -334,6 +371,7 @@ public static class JsonlTraceReader
 		while ((line = reader.ReadLine()) is not null)
 		{
 			lineNumber++;
+
 			if (string.IsNullOrWhiteSpace(line))
 				continue;
 
@@ -354,6 +392,7 @@ public static class JsonlTraceReader
 	private static void ParseLine(string line, int lineNumber, TraceReadResult result, EventCatalog? catalog)
 	{
 		JsonDocument document;
+
 		try
 		{
 			document = JsonDocument.Parse(line);
@@ -361,6 +400,7 @@ public static class JsonlTraceReader
 		catch (JsonException ex)
 		{
 			result.Corrupted.Add(new TraceCorruption(lineNumber, $"invalid_json:{ex.Message}", Snippet(line)));
+
 			return;
 		}
 
@@ -370,6 +410,7 @@ public static class JsonlTraceReader
 			if (root.ValueKind != JsonValueKind.Object)
 			{
 				result.Corrupted.Add(new TraceCorruption(lineNumber, "not_an_object", Snippet(line)));
+
 				return;
 			}
 
@@ -400,9 +441,11 @@ public static class JsonlTraceReader
 		out long schemaVersion)
 	{
 		schemaVersion = EventJson.SchemaVersion;
+
 		if (!root.TryGetProperty("schemaVersion", out var versionElement))
 		{
 			result.FieldErrors.Add(new TraceFieldError(lineNumber, "schemaVersion", "number(required)"));
+
 			return true;
 		}
 
@@ -411,6 +454,7 @@ public static class JsonlTraceReader
 			return true;
 
 		schemaVersion = versionValue;
+
 		if (versionValue == EventJson.SchemaVersion)
 			return true;
 
@@ -506,6 +550,7 @@ public static class JsonlTraceReader
 		out bool usedLegacy)
 	{
 		usedLegacy = false;
+
 		if (root.TryGetProperty("producerSequence", out var element))
 			return ExpectInt64(element, "producerSequence", result, lineNumber);
 
@@ -549,7 +594,7 @@ public static class JsonlTraceReader
 		// Preserve unknown minor-safe fields.
 		foreach (var property in root.EnumerateObject())
 		{
-			if (!KnownEnvelopeFields.Contains(property.Name))
+			if (!_knownEnvelopeFields.Contains(property.Name))
 			{
 				record.UnknownFields[property.Name] = property.Value.Clone();
 			}
@@ -574,6 +619,7 @@ public static class JsonlTraceReader
 			return;
 
 		record.UnknownEvent = true;
+
 		if (!result.UnknownEventNames.Contains(record.Event, StringComparer.Ordinal))
 		{
 			result.UnknownEventNames.Add(record.Event);
@@ -592,13 +638,21 @@ public static class JsonlTraceReader
 		if (element.ValueKind != JsonValueKind.Object)
 		{
 			result.FieldErrors.Add(new TraceFieldError(lineNumber, "rpcRequestId", "object{type,value}"));
+
 			return null;
 		}
 
-		if (!element.TryGetProperty("type", out var typeElement)
-			|| !element.TryGetProperty("value", out var valueElement))
+		if (!element.TryGetProperty("type", out var typeElement))
 		{
 			result.FieldErrors.Add(new TraceFieldError(lineNumber, "rpcRequestId", "object{type,value}"));
+
+			return null;
+		}
+
+		if (!element.TryGetProperty("value", out var valueElement))
+		{
+			result.FieldErrors.Add(new TraceFieldError(lineNumber, "rpcRequestId", "object{type,value}"));
+
 			return null;
 		}
 
@@ -617,11 +671,16 @@ public static class JsonlTraceReader
 			return RpcRequestId.Text(valueElement.GetString()!);
 
 		result.FieldErrors.Add(new TraceFieldError(lineNumber, "rpcRequestId.value", "type-consistent"));
+
 		return null;
 
+		// <summary>
+		// Records an invalid RPC number value and returns no typed id.
+		// </summary>
 		RpcRequestId? ReportBadRpc()
 		{
 			result.FieldErrors.Add(new TraceFieldError(lineNumber, "rpcRequestId.value", "number"));
+
 			return null;
 		}
 	}
@@ -633,6 +692,7 @@ public static class JsonlTraceReader
 	private static bool TryGetInt64(JsonElement root, string name, out long value, TraceReadResult result, int lineNumber)
 	{
 		value = 0;
+
 		if (!root.TryGetProperty(name, out var element))
 			return false;
 
@@ -640,6 +700,7 @@ public static class JsonlTraceReader
 		if (parsed is { } longValue)
 		{
 			value = longValue;
+
 			return true;
 		}
 

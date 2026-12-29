@@ -7,13 +7,21 @@ namespace Cvolo.Observability.Abstractions;
 /// </summary>
 public interface ICompilerObserver
 {
-	/// <summary>Cheap gate: is anything recorded for this kind/depth in the current mode? Must not allocate.</summary>
+	/// <summary>
+	/// Checks cheaply whether anything is recorded for this kind and depth in the current mode.
+	/// Implementations must not allocate.
+	/// </summary>
 	bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail);
 
-	/// <summary>Opens a span; disabled observers return the shared no-op scope without allocating (§30).</summary>
+	/// <summary>
+	/// Opens a span; disabled observers return the shared no-op scope without allocating (§30).
+	/// </summary>
 	IOperationScope BeginOperation(in OperationStart start);
 
-	/// <summary>Emits one small immutable event; runtime stamps time/sequence. Never throws into the caller (§30, §59).</summary>
+	/// <summary>
+	/// Emits one small immutable event; runtime stamps time/sequence.
+	/// Never throws into the caller (§30, §59).
+	/// </summary>
 	void Emit(in CompilerEvent value);
 
 	/// <summary>

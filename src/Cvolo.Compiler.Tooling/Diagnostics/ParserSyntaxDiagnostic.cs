@@ -17,8 +17,18 @@ public static class ParserSyntaxDiagnostic
 	/// True when <paramref name="diagnosticId"/> is a parser syntax error, meaning the document's
 	/// declarations are incomplete or absent rather than merely wrong.
 	/// </summary>
-	public static bool IsSyntaxError(string diagnosticId) =>
-		diagnosticId == CoreDiagnosticIds.UnexpectedToken
-		|| diagnosticId == CoreDiagnosticIds.ExpectedToken
-		|| diagnosticId == CoreDiagnosticIds.UnexpectedEndOfFile;
+	public static bool IsSyntaxError(string diagnosticId)
+	{
+		if (diagnosticId == CoreDiagnosticIds.UnexpectedToken)
+		{
+			return true;
+		}
+
+		if (diagnosticId == CoreDiagnosticIds.ExpectedToken)
+		{
+			return true;
+		}
+
+		return diagnosticId == CoreDiagnosticIds.UnexpectedEndOfFile;
+	}
 }

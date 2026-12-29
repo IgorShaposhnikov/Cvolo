@@ -1,12 +1,18 @@
 namespace Cvolo.Compiler.Tooling;
 
-/// <summary>Where a padding region sits inside a laid-out aggregate.</summary>
+/// <summary>
+/// Where a padding region sits inside a laid-out aggregate.
+/// </summary>
 public enum ToolingPaddingKind
 {
-	/// <summary>Alignment padding introduced before a stored member.</summary>
+	/// <summary>
+	/// Alignment padding introduced before a stored member.
+	/// </summary>
 	Internal,
 
-	/// <summary>Padding after the last stored member, up to the aggregate's rounded-up size.</summary>
+	/// <summary>
+	/// Padding after the last stored member, up to the aggregate's rounded-up size.
+	/// </summary>
 	Tail,
 }
 
@@ -16,10 +22,18 @@ public enum ToolingPaddingKind
 /// aggregate with a layout of its own, and the field's own documentation. Every target is a
 /// declaration the compiler already indexed; none of it is derived from the displayed text.
 /// </summary>
-/// <param name="Signature">The field as it was declared, qualified by the type that stores it.</param>
-/// <param name="Documentation">The field's <c>///</c> documentation, when it has any.</param>
-/// <param name="Definition">Where the field name is declared, or null when it is not source backed.</param>
-/// <param name="TypeDefinition">Where the field's type is declared, or null when it has no source declaration.</param>
+/// <param name="Signature">
+/// The field as it was declared, qualified by the type that stores it.
+/// </param>
+/// <param name="Documentation">
+/// The field's <c>///</c> documentation, when it has any.
+/// </param>
+/// <param name="Definition">
+/// Where the field name is declared, or null when it is not source backed.
+/// </param>
+/// <param name="TypeDefinition">
+/// Where the field's type is declared, or null when it has no source declaration.
+/// </param>
 /// <param name="NestedLayout">
 /// Where a nested layout of the field's own type can be requested, or null when the field's type is
 /// not an aggregate the compiler can lay out as a type of its own.
@@ -57,11 +71,21 @@ public sealed record TypeLayoutPaddingInspection(long Offset, long Size, Tooling
 /// it. This is the fact a field layout annotation shows, whether it is rendered as a CodeLens beside
 /// the declaration or as an inlay hint after it; the two surfaces never compute it separately.
 /// </summary>
-/// <param name="ContainingTypeDisplay">The declared type whose layout contains this field.</param>
-/// <param name="FieldName">The field's declared name.</param>
-/// <param name="Offset">The field's byte offset inside the containing type.</param>
-/// <param name="Size">The field's storage size in bytes.</param>
-/// <param name="Alignment">The field's required alignment in bytes.</param>
+/// <param name="ContainingTypeDisplay">
+/// The declared type whose layout contains this field.
+/// </param>
+/// <param name="FieldName">
+/// The field's declared name.
+/// </param>
+/// <param name="Offset">
+/// The field's byte offset inside the containing type.
+/// </param>
+/// <param name="Size">
+/// The field's storage size in bytes.
+/// </param>
+/// <param name="Alignment">
+/// The field's required alignment in bytes.
+/// </param>
 /// <param name="PaddingBefore">
 /// The alignment padding the compiler inserted immediately before this field, or zero when the
 /// field starts the type or follows storage that needed no padding. Tail padding is not repeated
@@ -82,18 +106,42 @@ public sealed record ToolingFieldLayoutInfo(
 /// backs <c>sizeof</c>, <c>alignof</c> and <c>offsetof</c>, so a client must never re-derive
 /// offsets, sizes, padding or alignment.
 /// </summary>
-/// <param name="TypeDisplay">The inspected type, rendered from compiler-owned symbol names.</param>
-/// <param name="TargetDisplay">The compilation target the layout was computed for.</param>
-/// <param name="Size">Total object size in bytes, including internal and trailing padding.</param>
-/// <param name="Alignment">Required storage alignment in bytes.</param>
-/// <param name="PayloadSize">Bytes occupied by stored members, excluding padding.</param>
-/// <param name="PaddingSize">Bytes occupied by padding, including any trailing padding.</param>
-/// <param name="Stride">Distance between consecutive elements of an array, otherwise null.</param>
-/// <param name="ElementCount">Element count of a fixed-size array, otherwise null.</param>
-/// <param name="ElementSize">Size of one array element in bytes, otherwise null.</param>
-/// <param name="ElementAlignment">Storage alignment of one array element in bytes, otherwise null.</param>
-/// <param name="Members">Stored members in declaration order; union variants all start at offset zero.</param>
-/// <param name="Padding">Padding regions in ascending offset order.</param>
+/// <param name="TypeDisplay">
+/// The inspected type, rendered from compiler-owned symbol names.
+/// </param>
+/// <param name="TargetDisplay">
+/// The compilation target the layout was computed for.
+/// </param>
+/// <param name="Size">
+/// Total object size in bytes, including internal and trailing padding.
+/// </param>
+/// <param name="Alignment">
+/// Required storage alignment in bytes.
+/// </param>
+/// <param name="PayloadSize">
+/// Bytes occupied by stored members, excluding padding.
+/// </param>
+/// <param name="PaddingSize">
+/// Bytes occupied by padding, including any trailing padding.
+/// </param>
+/// <param name="Stride">
+/// Distance between consecutive elements of an array, otherwise null.
+/// </param>
+/// <param name="ElementCount">
+/// Element count of a fixed-size array, otherwise null.
+/// </param>
+/// <param name="ElementSize">
+/// Size of one array element in bytes, otherwise null.
+/// </param>
+/// <param name="ElementAlignment">
+/// Storage alignment of one array element in bytes, otherwise null.
+/// </param>
+/// <param name="Members">
+/// Stored members in declaration order; union variants all start at offset zero.
+/// </param>
+/// <param name="Padding">
+/// Padding regions in ascending offset order.
+/// </param>
 /// <param name="Definition">
 /// Where the inspected type is declared, when the inspection was reached from a source position. The
 /// type name in the viewer is navigable because the compiler owns this target; it is null rather than

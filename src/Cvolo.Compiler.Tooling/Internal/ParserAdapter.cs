@@ -21,6 +21,7 @@ internal static class ParserAdapter
 		var context = new CompilationContext(text, filePath);
 		var parser = new AntlrSyntaxParser();
 		var unit = parser.Parse(context);
+
 		return (unit, parser.Diagnostics);
 	}
 
@@ -30,24 +31,53 @@ internal static class ParserAdapter
 	/// parse), and the combined parse diagnostics across all documents.
 	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents)
-		=> Parse(documents, NoopCompilerObserver.Instance);
+	{
+		return Parse(documents, NoopCompilerObserver.Instance);
+	}
 
-	/// <summary>Parses all documents with observability: one <c>parse.document</c> span per
-	/// document inside a <c>parse.project</c> span (§38). Never changes parse results.</summary>
+	/// <summary>
+	/// Parses all documents with observability, emitting one <c>parse.document</c> span per
+	/// document inside a <c>parse.project</c> span (Ã‚Â§38) without changing parse results.
+	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
-		=> Parse(documents, observer, inputs);
+	{
+		return Parse(documents, observer, inputs);
+	}
 
 	/// <summary>
 	/// Parses all <paramref name="documents"/> into generation-owned syntax. Every call allocates fresh <see cref="CompilationUnitSyntax"/> instances so that no live
 	/// syntax object is shared between two independently bindable generations.
 	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents)
-		=> Parse(documents, NoopCompilerObserver.Instance);
+	{
+		return Parse(documents, NoopCompilerObserver.Instance);
+	}
 
-	/// <summary>Parses all documents fresh with observability (same results as <see cref="ParseFresh(IReadOnlyDictionary{DocumentId, DocumentSnapshot})"/>).</summary>
+	/// <summary>
+	/// Parses all documents fresh with observability, producing the same results as
+	/// <see cref="ParseFresh(IReadOnlyDictionary{DocumentId, DocumentSnapshot})"/>.
+	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
-		=> Parse(documents, observer, inputs);
+	{
+		return Parse(documents, observer, inputs);
+	}
 
+	/// <summary>
+	/// Runs the parse pipeline for all documents, tracking project and per-document observability
+	/// spans while collecting converted diagnostics.
+	/// </summary>
+	/// <param name="documents">
+	/// The documents to parse.
+	/// </param>
+	/// <param name="observer">
+	/// The observer that receives parse spans.
+	/// </param>
+	/// <param name="inputs">
+	/// Optional workspace semantic inputs that supply document content instead of the snapshot text.
+	/// </param>
+	/// <returns>
+	/// The parsed units, the per-document unit map, and the combined tooling diagnostics.
+	/// </returns>
 	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
 	{
 		observer = observer.Safe();
@@ -71,6 +101,7 @@ internal static class ParserAdapter
 		});
 
 		var projectErrorCount = 0;
+
 		foreach (var (docId, doc) in documents)
 		{
 			using var documentScope = observer.BeginOperation(new OperationStart
@@ -90,17 +121,21 @@ internal static class ParserAdapter
 			unitsByDocument[docId] = unit;
 
 			if (unit is not null)
+			{
 				units.Add(unit);
+			}
 
-			var converted = DiagnosticAdapter.ConvertDiagnostics(
-				diagnostics, docByFilePath);
+			var converted = DiagnosticAdapter.ConvertDiagnostics(diagnostics, docByFilePath);
 			allDiagnostics.AddRange(converted);
 
 			var errorCount = 0;
+
 			foreach (var diagnostic in converted)
 			{
 				if (diagnostic.Severity == DiagnosticSeverity.Error)
+				{
 					errorCount++;
+				}
 			}
 
 			projectErrorCount += errorCount;

@@ -28,7 +28,16 @@ public sealed class PackCompileResult : IDisposable
 {
 	private readonly Dictionary<string, byte[]> _bitcodeByTarget = new(StringComparer.Ordinal);
 
-	internal PackCompileResult(string llIr, string llFilePath, IReadOnlyList<string> sourceFiles, IReadOnlyList<CompilationUnitSyntax> projectUnits, string workingDirectory,
+	/// <summary>
+	/// Initializes a pack compile result from the emitted IR, project units, publication facts,
+	/// and the scratch workspace used for native artifact production.
+	/// </summary>
+	internal PackCompileResult(
+		string llIr,
+		string llFilePath,
+		IReadOnlyList<string> sourceFiles,
+		IReadOnlyList<CompilationUnitSyntax> projectUnits,
+		string workingDirectory,
 		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultabilityCertificates = null,
 		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
 		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
@@ -36,7 +45,8 @@ public sealed class PackCompileResult : IDisposable
 		int? layoutPointerBytes = null,
 		IReadOnlyDictionary<string, string>? abiContracts = null,
 		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
-		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
+		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null,
+		bool? requiresHostedRuntime = null,
 		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null,
 		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null,
 		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null,
@@ -66,25 +76,36 @@ public sealed class PackCompileResult : IDisposable
 		RequiresHostedRuntime = requiresHostedRuntime;
 		RuntimeRequirements = runtimeRequirements ?? [];
 		TargetAbiMode = string.IsNullOrWhiteSpace(targetAbiMode)
-			? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : targetAbiMode;
+			? Cvolo.Analysis.Layout.TargetAbiMode.StandardName
+			: targetAbiMode;
 		NCharSignedness = string.IsNullOrWhiteSpace(ncharSignedness)
-			? TargetCharSignedness.Unspecified.ToString() : ncharSignedness;
+			? TargetCharSignedness.Unspecified.ToString()
+			: ncharSignedness;
 		CharStorageBytes = charStorageBytes;
 		NCharStorageBytes = ncharStorageBytes;
 		StringAbi = string.IsNullOrWhiteSpace(stringAbi)
-			? PackageApiTargetLayout.CurrentStringAbi : stringAbi;
+			? PackageApiTargetLayout.CurrentStringAbi
+			: stringAbi;
 	}
 
-	/// <summary>The emitted LLVM IR as text.</summary>
+	/// <summary>
+	/// The emitted LLVM IR as text.
+	/// </summary>
 	public string LlIr { get; }
 
-	/// <summary>Absolute path of the .ll file in the scratch workspace.</summary>
+	/// <summary>
+	/// Absolute path of the .ll file in the scratch workspace.
+	/// </summary>
 	public string LlFilePath { get; }
 
-	/// <summary>Project .cvl files (sorted by relative path) shipped in Sector 5 unless stripped.</summary>
+	/// <summary>
+	/// Project .cvl files (sorted by relative path) shipped in Sector 5 unless stripped.
+	/// </summary>
 	public IReadOnlyList<string> SourceFiles { get; }
 
-	/// <summary>Lowered project compilation units used to derive language-level package API metadata.</summary>
+	/// <summary>
+	/// Lowered project compilation units used to derive language-level package API metadata.
+	/// </summary>
 	public IReadOnlyList<CompilationUnitSyntax> ProjectUnits { get; }
 
 	/// <summary>
@@ -100,7 +121,9 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	public IReadOnlyDictionary<string, StructLayoutPlan> StructLayouts { get; }
 
-	/// <summary>Producer-side authoritative union layouts, keyed by namespace-qualified type name.</summary>
+	/// <summary>
+	/// Producer-side authoritative union layouts, keyed by namespace-qualified type name.
+	/// </summary>
 	public IReadOnlyDictionary<string, UnionLayoutPlan> UnionLayouts { get; }
 
 	/// <summary>
@@ -114,8 +137,14 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	public IReadOnlyList<PackageSpecializationEvidence> SpecializationEvidence { get; }
 
-	/// <summary>Target triple and pointer width used for <see cref="StructLayouts"/>.</summary>
+	/// <summary>
+	/// Target triple and pointer width used for <see cref="StructLayouts"/>.
+	/// </summary>
 	public string LayoutTarget { get; }
+
+	/// <summary>
+	/// Pointer width in bytes used for <see cref="StructLayouts"/>.
+	/// </summary>
 	public int LayoutPointerBytes { get; }
 
 	/// <summary>
@@ -134,6 +163,10 @@ public sealed class PackCompileResult : IDisposable
 	/// the verified producer, absent on the transitional route.
 	/// </summary>
 	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
+
+	/// <summary>
+	/// Whether the verified producer requires a hosted runtime.
+	/// </summary>
 	internal bool? RequiresHostedRuntime { get; }
 
 	/// <summary>
@@ -141,10 +174,30 @@ public sealed class PackCompileResult : IDisposable
 	/// selected final application provider.
 	/// </summary>
 	internal IReadOnlyList<PackageRuntimeRequirement> RuntimeRequirements { get; }
+
+	/// <summary>
+	/// Target ABI mode selected for the emitted artifacts.
+	/// </summary>
 	internal string TargetAbiMode { get; }
+
+	/// <summary>
+	/// Signedness of wide characters for the target.
+	/// </summary>
 	internal string NCharSignedness { get; }
+
+	/// <summary>
+	/// Storage size of char in bytes on the target.
+	/// </summary>
 	internal int CharStorageBytes { get; }
+
+	/// <summary>
+	/// Storage size of nchar in bytes on the target.
+	/// </summary>
 	internal int NCharStorageBytes { get; }
+
+	/// <summary>
+	/// String ABI name used by the emitted artifacts.
+	/// </summary>
 	internal string StringAbi { get; }
 
 	/// <summary>
@@ -167,12 +220,16 @@ public sealed class PackCompileResult : IDisposable
 	/// <summary>
 	/// Compiles the emitted IR to a native object file for the given LLVM triple.
 	/// </summary>
+	/// <returns>
+	/// The emitted native object file bytes.
+	/// </returns>
 	public byte[] ProduceObjectFile(string targetTriple)
 	{
 		RequireTarget(targetTriple);
 		var clang = RequireClang();
 		var output = Path.Combine(WorkingDirectory, $"module.{Sanitize(targetTriple)}.o");
 		ProcessRunner.Run(clang, "clang", "-target", targetTriple, "-c", LlFilePath, "-o", output);
+
 		return File.ReadAllBytes(output);
 	}
 
@@ -180,10 +237,14 @@ public sealed class PackCompileResult : IDisposable
 	/// Compiles the emitted IR to target-specific bitcode and caches it per target triple.
 	/// Requires clang (gcc cannot emit LLVM bitcode).
 	/// </summary>
+	/// <returns>
+	/// The emitted LLVM bitcode bytes for <paramref name="targetTriple"/>.
+	/// </returns>
 	public byte[] ProduceBitcode(string targetTriple)
 	{
 		RequireTarget(targetTriple);
-		if (_bitcodeByTarget.TryGetValue(targetTriple, out var cached))
+		var hasCachedBitcode = _bitcodeByTarget.TryGetValue(targetTriple, out var cached);
+		if (hasCachedBitcode)
 			return cached;
 
 		var clang = RequireClang();
@@ -191,23 +252,34 @@ public sealed class PackCompileResult : IDisposable
 		ProcessRunner.Run(clang, "clang", "-target", targetTriple, "-emit-llvm", "-c", LlFilePath, "-o", output);
 		var bitcode = File.ReadAllBytes(output);
 		_bitcodeByTarget[targetTriple] = bitcode;
+
 		return bitcode;
 	}
 
+	/// <summary>
+	/// Ensures the requested target triple matches the triple the IR was emitted for.
+	/// </summary>
 	private void RequireTarget(string targetTriple)
 	{
 		if (!string.Equals(targetTriple, LayoutTarget, StringComparison.Ordinal))
 		{
-			throw new InvalidOperationException($"Compilation was emitted for '{LayoutTarget}' and cannot produce artifacts for '{targetTriple}'.");
+			var message = $"Compilation was emitted for '{LayoutTarget}' and cannot produce artifacts for '{targetTriple}'.";
+
+			throw new InvalidOperationException(message);
 		}
 	}
 
+	/// <summary>
+	/// Deletes the scratch workspace directory when it exists, ignoring cleanup failures.
+	/// </summary>
 	public void Dispose()
 	{
 		try
 		{
 			if (!string.IsNullOrEmpty(WorkingDirectory) && Directory.Exists(WorkingDirectory))
+			{
 				Directory.Delete(WorkingDirectory, recursive: true);
+			}
 		}
 		catch
 		{
@@ -215,14 +287,30 @@ public sealed class PackCompileResult : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Resolves the clang executable path or throws when no compiler is available.
+	/// </summary>
+	/// <returns>
+	/// The path to the clang executable.
+	/// </returns>
 	private static string RequireClang()
 	{
+		var message = "No clang compiler found. Install clang on PATH or place a bundled clang next to the compiler host.";
+
 		return ClangTool.ResolvePath()
-			?? throw new InvalidOperationException(
-				"No clang compiler found. Install clang on PATH or place a bundled clang next to the compiler host.");
+			?? throw new InvalidOperationException(message);
 	}
 
-	private static string Sanitize(string targetTriple) => targetTriple.Replace(':', '_').Replace('/', '_');
+	/// <summary>
+	/// Replaces characters that are not safe in file names within the target triple.
+	/// </summary>
+	/// <returns>
+	/// A file-name-safe representation of the target triple.
+	/// </returns>
+	private static string Sanitize(string targetTriple)
+	{
+		return targetTriple.Replace(':', '_').Replace('/', '_');
+	}
 }
 
 /// <summary>
@@ -232,6 +320,13 @@ public sealed class PackCompileResult : IDisposable
 /// </summary>
 internal static class PackCompilation
 {
+	/// <summary>
+	/// Runs the in-process pack compilation pipeline for the given manifest and returns the
+	/// emitted IR together with the publication facts and scratch workspace.
+	/// </summary>
+	/// <returns>
+	/// The completed pack compile result with emitted IR and publication metadata.
+	/// </returns>
 	public static PackCompileResult Compile(
 		ProjectManifest manifest,
 		bool verbose = false,
@@ -246,6 +341,7 @@ internal static class PackCompilation
 		var target = targetTriple ?? TargetTriple.HostTriple();
 		var targetContext = CompilationTargetProfile.Resolve(target, CompilationTargetProfile.ResolvePointerBytes(target));
 		var pointerBytes = targetContext.PointerBytes;
+
 		if (string.IsNullOrEmpty(targetContext.DataLayout))
 		{
 			// Some supported profiles (for example 32-bit x86) have no managed
@@ -260,7 +356,6 @@ internal static class PackCompilation
 		var projectFiles = Directory.GetFiles(manifest.ProjectDirectory, "*.cvl", SearchOption.AllDirectories)
 			.OrderBy(f => Path.GetRelativePath(manifest.ProjectDirectory, f), StringComparer.Ordinal)
 			.ToList();
-
 		if (projectFiles.Count == 0)
 			throw new InvalidOperationException($"No .cvl source files found in '{manifest.ProjectDirectory}'.");
 
@@ -275,10 +370,15 @@ internal static class PackCompilation
 		// enters the compilation exactly once, stdlib entries winning by position.
 		var sourceFiles = new List<string>(stdlibFiles.Count + projectFiles.Count);
 		var seenSourcePaths = new HashSet<string>(pathComparer);
+
 		foreach (var file in stdlibFiles.Concat(projectFiles))
 		{
-			if (seenSourcePaths.Add(Path.GetFullPath(file)))
+			var fullPath = Path.GetFullPath(file);
+			var isNewSourcePath = seenSourcePaths.Add(fullPath);
+			if (isNewSourcePath)
+			{
 				sourceFiles.Add(file);
+			}
 		}
 
 		var baseSourceSet = sdkResolution is null
@@ -287,9 +387,11 @@ internal static class PackCompilation
 		var systemSourceSet = sdkResolution is null
 			? new HashSet<string>(pathComparer)
 			: new HashSet<string>(sdkResolution.SystemSources.Select(Path.GetFullPath), pathComparer);
+
 		if (verbose)
 		{
 			Console.WriteLine(AnsiConsoleStyle.Header("Files selected for compilation:"));
+
 			foreach (var file in sourceFiles)
 			{
 				Console.WriteLine($"  -> {AnsiConsoleStyle.Path(file)}");
@@ -304,59 +406,92 @@ internal static class PackCompilation
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
 		ISyntaxParser parser = new AntlrSyntaxParser();
 		CompilationContext? firstContext = null;
-		var sourceInputs = sourceFiles.Select(file =>
-		{
-			var artifactPath = SourcePathRemapper.Map(file, manifest.ProjectDirectory);
-			var sourceCode = File.ReadAllText(file);
-			var fullPath = Path.GetFullPath(file);
-			var origin = baseSourceSet.Contains(fullPath)
-				? SourceOrigin.BaseSdk
-				: systemSourceSet.Contains(fullPath) ? SourceOrigin.SystemSdk : SourceOrigin.Project;
-			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
-		}).ToList();
+		var sourceInputs = sourceFiles
+			.Select(CreateSourceInput)
+			.ToList();
 		var projectReferenceArtifacts = new List<ResolvedPackageArtifacts>();
 		var projectReferencePackages = new List<(ResolvedPackageArtifacts Artifact, List<CompilationUnitSyntax> ApiUnits)>();
-		if (ProjectGraph.TryLoad(manifest.ProjectPath, out var projectGraph)
-			&& projectGraph is not null
-			&& projectGraph.Nodes.Count > 1)
+		var hasProjectGraph = ProjectGraph.TryLoad(manifest.ProjectPath, out var projectGraph);
+		if (hasProjectGraph && projectGraph is not null && projectGraph.Nodes.Count > 1)
 		{
 			// Developer ProjectReference builds currently produce host-only artifacts. Never
 			// import their precompiled layouts or bitcode into a different target slice.
 			if (!string.Equals(target, TargetTriple.HostTriple(), StringComparison.Ordinal))
 			{
-				throw new InvalidOperationException($"Cross-target packaging with ProjectReference artifacts is not supported for '{target}'. Build for the host or use target-specific package dependencies.");
+				var message = $"Cross-target packaging with ProjectReference artifacts is not supported for '{target}'. Build for the host or use target-specific package dependencies.";
+
+				throw new InvalidOperationException(message);
 			}
 
 			projectReferenceArtifacts.AddRange(ResolvedPackageSelection.Select(ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration)));
+
 			foreach (var artifact in projectReferenceArtifacts)
 			{
-				var apiUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0).ToList();
+				var apiUnits = artifact.ApiMetadata
+					.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0)
+					.ToList();
 				projectReferencePackages.Add((artifact, apiUnits));
 			}
 		}
 
 		var projectReferenceInputs = new List<CompilationPackageInput>();
+
 		foreach (var (artifact, apiUnits) in projectReferencePackages)
 		{
+			var sortedDefaultabilityCertificates = artifact.ApiMetadata
+				.GetDefaultabilityCertificates()
+				.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
+			var sortedStructLayouts = artifact.StructLayouts
+				?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
+			var sortedUnionLayouts = artifact.UnionLayouts
+				?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
+			var sortedCallableDefaults = artifact.ApiMetadata
+				.GetCallableDefaults()
+				.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
+			var sortedAbiContracts = artifact.ApiMetadata
+				.GetAbiContracts(target, pointerBytes)
+				?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
+			var sortedSpecializationEvidence = artifact.ApiMetadata
+				.GetSpecializationEvidenceKeys()
+				.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.ToArray();
 			var contracts = CompilationInputDomain.SerializeContracts(
-				artifact.ApiMetadata.GetDefaultabilityCertificates().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.ApiMetadata.GetCallableDefaults().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.ApiMetadata.GetAbiContracts(target, pointerBytes)?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.ApiMetadata.GetSpecializationEvidenceKeys().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+				sortedDefaultabilityCertificates,
+				sortedStructLayouts,
+				sortedUnionLayouts,
+				sortedCallableDefaults,
+				sortedAbiContracts,
+				sortedSpecializationEvidence);
 			var apiPayload = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
 			var apiSource = string.Join("\n", apiUnits.Select(unit => unit.Context.Source));
-			projectReferenceInputs.Add(new CompilationPackageInput("ExternalPackageApi", artifact.PackageId, artifact.Version,
-				artifact.ArtifactFingerprint, artifact.PackageId, apiSource, contracts)
+			projectReferenceInputs.Add(new CompilationPackageInput(
+				"ExternalPackageApi",
+				artifact.PackageId,
+				artifact.Version,
+				artifact.ArtifactFingerprint,
+				artifact.PackageId,
+				apiSource,
+				contracts)
 			{
 				Api = apiPayload,
 				ImplementationRevision = artifact.BitcodeFingerprint ?? artifact.ArtifactFingerprint
 			});
+
 			foreach (var templateUnit in artifact.TemplateUnits)
 			{
-				projectReferenceInputs.Add(new CompilationPackageInput("PackageTemplate", artifact.PackageId, artifact.Version,
-					artifact.ArtifactFingerprint, templateUnit.Context.FilePath, templateUnit.Context.Source, contracts)
+				projectReferenceInputs.Add(new CompilationPackageInput(
+					"PackageTemplate",
+					artifact.PackageId,
+					artifact.Version,
+					artifact.ArtifactFingerprint,
+					templateUnit.Context.FilePath,
+					templateUnit.Context.Source,
+					contracts)
 				{
 					IsTemplate = true,
 					Api = apiPayload,
@@ -366,8 +501,11 @@ internal static class PackCompilation
 			}
 		}
 
-		using var session = CompilationSession.Create(targetContext, sourceInputs, projectReferenceInputs,
-			new CompilationSessionPolicy(manifest.StrictOption, false, [.. baseSourceSet], [.. systemSourceSet]));
+		using var session = CompilationSession.Create(
+			targetContext,
+			sourceInputs,
+			projectReferenceInputs,
+			new CompilationSessionPolicy(manifest.StrictOption, LegacyVisibility: false, [.. baseSourceSet], [.. systemSourceSet]));
 		var binder = session.CreateBinder();
 		using var compilation = CompilationService.Attach(session, binder);
 		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
@@ -378,6 +516,7 @@ internal static class PackCompilation
 			firstContext ??= context;
 
 			var ast = parser.Parse(context);
+
 			if (parser.Diagnostics.HasErrors)
 			{
 				throw new PackageException(
@@ -387,8 +526,12 @@ internal static class PackCompilation
 			}
 
 			asts.Add(ast!);
+
 			if (projectFileSet.Contains(input.FilePath))
+			{
 				projectUnits.Add(ast!);
+			}
+
 			binder.Context.FileContexts[ast!] = context;
 		}
 
@@ -408,10 +551,13 @@ internal static class PackCompilation
 			{
 				binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
 			}
+
 			if (artifact.UnionLayouts is { } importedUnions)
 			{
 				foreach (var (typeName, plan) in importedUnions)
+				{
 					binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+				}
 			}
 
 			foreach (var packageUnit in apiUnits)
@@ -419,11 +565,20 @@ internal static class PackCompilation
 				asts.Add(packageUnit);
 				binder.Context.FileContexts[packageUnit] = packageUnit.Context;
 				binder.Context.ExternalPackageUnits.Add(packageUnit);
+
 				if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 				{
-					binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
+					binder.Context.RegisterPackageUnit(
+						apiContext,
+						referencePackageId,
+						artifact.Version,
+						artifact.ArtifactFingerprint,
+						requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
+
 					if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
+					{
 						binder.Context.RegisterImportedAbiContracts(apiContext, contracts);
+					}
 				}
 			}
 
@@ -432,6 +587,7 @@ internal static class PackCompilation
 				asts.Add(templateUnit);
 				binder.Context.FileContexts[templateUnit] = templateUnit.Context;
 				binder.Context.PackageTemplateUnits.Add(templateUnit);
+
 				if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
 				{
 					binder.Context.RegisterPackageUnit(templateContext, templatePackageId, artifact.Version, artifact.ArtifactFingerprint);
@@ -441,6 +597,7 @@ internal static class PackCompilation
 
 		// 3. Shared executable source preparation; preserve export membership.
 		var effectiveStrictOption = manifest.StrictOption;
+
 		try
 		{
 			asts = compilation.PrepareExecutableSources(asts, parser, effectiveStrictOption, projectUnits);
@@ -453,8 +610,11 @@ internal static class PackCompilation
 		// 4. Semantic analysis.
 		binder.Context.LegacyVisibility = false;
 		binder.Context.StrictOption = effectiveStrictOption;
+
 		if (sdkResolution is not null)
+		{
 			binder.Context.BaseSourcePaths.UnionWith(sdkResolution.BaseSources.Select(Path.GetFullPath));
+		}
 
 		// Definition authority must agree with the later package emission
 		// schedule before flow, ownership or NoAlias inference runs.
@@ -513,13 +673,16 @@ internal static class PackCompilation
 		foreach (var ast in asts)
 		{
 			if (!projectUnits.Contains(ast))
+			{
 				binder.Context.ExternalPackageUnits.Add(ast);
+			}
 		}
 
 		// Freeze the verified product after package body membership is selected;
 		// no source-compatibility emitter route remains at this boundary.
 		VerifiedModule? verified = null;
 		VerifiedPackagePublication? publication = null;
+
 		try
 		{
 			compilation.PrepareEmission(asts, packageGlobalDefinitions);
@@ -527,6 +690,7 @@ internal static class PackCompilation
 			var check = compilation.Check(snapshot);
 			if (!check.Succeeded || !check.UsesVerifiedModule || !snapshot.Verification.IsAvailable)
 				throw new InvalidOperationException(check.Reason ?? "Package executable verification failed.");
+
 			verified = snapshot.Verification.Value!;
 			publication = VerifiedPackagePublication.Capture(verified, publicCallables, defaultRequests, typeRequests!);
 			abiContracts = publication.AbiContracts;
@@ -559,11 +723,20 @@ internal static class PackCompilation
 		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = verifiedPublication.StructLayouts;
 		IReadOnlyDictionary<string, UnionLayoutPlan> unionLayouts = verifiedPublication.UnionLayouts;
 		verifiedModule.ValidateForLink();
-		if (!RuntimeTargetFacts.TryCreate(verifiedModule.Target, verifiedModule.Target.PointerBytes is 4 or 8,
-			out var producerTargetFacts))
+
+		var hasTargetFacts = RuntimeTargetFacts.TryCreate(
+			verifiedModule.Target,
+			verifiedModule.Target.PointerBytes is 4 or 8,
+			out var producerTargetFacts);
+		if (!hasTargetFacts)
 			throw new InvalidOperationException("Package target facts are unavailable for producer runtime requirements.");
-		var producerInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Package, RuntimeEnvironmentKind.Hosted,
-			AllocatorSelection.Absent, PanicSelection.Absent, producerTargetFacts);
+
+		var producerInputs = new FinalRuntimeInputs(
+			RuntimeArtifactKind.Package,
+			RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent,
+			PanicSelection.Absent,
+			producerTargetFacts);
 		var producerPlan = RuntimePlanResolver.ValidateConfiguration(verifiedModule.RuntimeRequirements, producerInputs);
 		producerPlan.RequireValid();
 
@@ -594,15 +767,38 @@ internal static class PackCompilation
 			unionLayouts,
 			specializationEvidence,
 			effectSummaries,
-			verifiedModule.RuntimeRequirements.Select(requirement => PackageRuntimeRequirement.FromRequirement(
-				requirement, verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes)).ToArray(),
+			verifiedModule.RuntimeRequirements
+				.Select(requirement => PackageRuntimeRequirement.FromRequirement(
+					requirement,
+					verifiedModule.Target.Triple,
+					verifiedModule.Target.PointerBytes))
+				.ToArray(),
 			verifiedModule.Target.ToolchainAbiMode,
 			verifiedModule.Target.PlainCharSignedness.ToString(),
 			verifiedModule.Target.TryGetPrimitiveFacts(TypeSymbol.Char, out var charFacts)
-				? charFacts.StorageBytes : PackageApiTargetLayout.CurrentCharStorageBytes,
+				? charFacts.StorageBytes
+				: PackageApiTargetLayout.CurrentCharStorageBytes,
 			verifiedModule.Target.TryGetPrimitiveFacts(TypeSymbol.NChar, out var ncharFacts)
-				? ncharFacts.StorageBytes : PackageApiTargetLayout.CurrentNCharStorageBytes,
+				? ncharFacts.StorageBytes
+				: PackageApiTargetLayout.CurrentNCharStorageBytes,
 			PackageApiTargetLayout.CurrentStringAbi);
+
+		// <summary>
+		// Builds a compilation source input with its mapped artifact path and resolved source origin.
+		// </summary>
+		CompilationSourceInput CreateSourceInput(string file)
+		{
+			var artifactPath = SourcePathRemapper.Map(file, manifest.ProjectDirectory);
+			var sourceCode = File.ReadAllText(file);
+			var fullPath = Path.GetFullPath(file);
+			var origin = baseSourceSet.Contains(fullPath)
+				? SourceOrigin.BaseSdk
+				: systemSourceSet.Contains(fullPath)
+					? SourceOrigin.SystemSdk
+					: SourceOrigin.Project;
+
+			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
+		}
 	}
 
 	/// <summary>
@@ -611,13 +807,17 @@ internal static class PackCompilation
 	/// verified body revision and callable signature to truthful conservative
 	/// baseline effects; no synthetic placeholder digest is published.
 	/// </summary>
+	/// <returns>
+	/// The verified effect summary records ordered by subject key.
+	/// </returns>
 	private static IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication> CaptureEffectSummaries(
 		ProjectManifest manifest, VerifiedModule module, VerifiedPackagePublication publication, string ir)
 	{
 		var artifactFingerprint = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ir)));
 		var target = module.Target;
 		var records = new List<PackageApiTargetLayout.PackageEffectSummaryPublication>();
-		var dependencies = module.PackageDependencies.OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
+		var dependencies = module.PackageDependencies
+			.OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
 			.Select(dependency => new PackageApiTargetLayout.PackageEffectDependencyPublication
 			{
 				PackageId = dependency.PackageId,
@@ -628,25 +828,50 @@ internal static class PackCompilation
 				PointerBytes = dependency.PointerBytes,
 				ImplementationRevision = dependency.Version + ":" + dependency.BitcodeFingerprint,
 				EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision
-			}).ToArray();
-		var dependencyRecords = dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
-			dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint, dependency.TargetTriple,
-			dependency.PointerBytes, dependency.ImplementationRevision, dependency.EffectSchemaRevision)).ToImmutableList();
-		var artifact = new EffectArtifactIdentity(manifest.PackageId, manifest.Version, artifactFingerprint,
-			artifactFingerprint, target.Triple, target.PointerBytes);
+			})
+			.ToArray();
+		var dependencyRecords = dependencies
+			.Select(dependency => new EffectDependencyRecord(
+				dependency.PackageId,
+				dependency.Version,
+				dependency.ArchiveFingerprint,
+				dependency.BitcodeFingerprint,
+				dependency.TargetTriple,
+				dependency.PointerBytes,
+				dependency.ImplementationRevision,
+				dependency.EffectSchemaRevision))
+			.ToImmutableList();
+		var artifact = new EffectArtifactIdentity(
+			manifest.PackageId,
+			manifest.Version,
+			artifactFingerprint,
+			artifactFingerprint,
+			target.Triple,
+			target.PointerBytes);
+
 		foreach (var published in publication.EffectSubjects.OrderBy(item => item.Key, StringComparer.Ordinal))
 		{
 			var effectSubject = new EffectSubject(published.ImplementationId, published.Revision, published.EffectiveSignature);
-			var context = new EffectTrustContext(effectSubject, artifact, target.Triple, target.PointerBytes,
-				AbiSignaturePlan.ContractRevision, PackageApiTargetLayout.CurrentSemanticPolicyRevision,
+			var context = new EffectTrustContext(
+				effectSubject,
+				artifact,
+				target.Triple,
+				target.PointerBytes,
+				AbiSignaturePlan.ContractRevision,
+				PackageApiTargetLayout.CurrentSemanticPolicyRevision,
 				dependencyRecords);
 			var summary = ExternalEffectSummaryTrust.CreateConservativeUnknownSummary(
-				effectSubject, context, EffectTrustAuthority.ApprovedLanguageBoundary);
+				effectSubject,
+				context,
+				EffectTrustAuthority.ApprovedLanguageBoundary);
 			var validation = MirCallEffects.ValidateEffectSummary(summary, context, requireExactCoverage: false);
 			if (!validation.IsValid)
 			{
-				throw new PackageException("ANALYSIS",
-					$"Published effect summary for '{published.Key}' failed verification: {string.Join("; ", validation.Errors)}");
+				var message = $"Published effect summary for '{published.Key}' failed verification: {string.Join("; ", validation.Errors)}";
+
+				throw new PackageException(
+					"ANALYSIS",
+					message);
 			}
 
 			records.Add(new PackageApiTargetLayout.PackageEffectSummaryPublication
@@ -668,7 +893,9 @@ internal static class PackCompilation
 				TrustAuthority = summary.Trust.Authority.ToString(),
 				ProofDigest = summary.Trust.ProofDigest,
 				OutcomesExhaustive = summary.OutcomeCoverage.IsExhaustive,
-				Outcomes = summary.Outcomes.Keys.Select(key => key.ToString()).ToArray(),
+				Outcomes = summary.Outcomes.Keys
+					.Select(key => key.ToString())
+					.ToArray(),
 				Dependencies = dependencies
 			});
 		}
@@ -680,26 +907,40 @@ internal static class PackCompilation
 	/// Captures public callable keys and exact bound declarations before
 	/// source expansion. Source-backed generics have no single ABI slice.
 	/// </summary>
+	/// <returns>
+	/// A key-sorted map from callable ABI contract keys to bound function symbols.
+	/// </returns>
 	private static IReadOnlyDictionary<string, FunctionSymbol> CapturePublicCallableRequests(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var units = projectUnits.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(units);
 		var result = new SortedDictionary<string, FunctionSymbol>(StringComparer.Ordinal);
+
 		foreach (var unit in units)
 		{
 			var ns = unit.NamespaceDeclaration;
 			var members = ns is null ? unit.Members : ns.Members;
+
 			foreach (var function in members.OfType<FunctionDeclarationSyntax>())
 			{
-				if (function.Visibility != Visibility.Public || function.GenericParameters.Count != 0
-					|| function.Parameters.Any(parameter => PackageTemplateSource.ReferencesContract(parameter.Type, sourceBackedContractNames)))
+				if (function.Visibility != Visibility.Public)
+					continue;
+
+				if (function.GenericParameters.Count != 0)
+					continue;
+
+				var hasContractParameter = function.Parameters
+					.Any(parameter => PackageTemplateSource.ReferencesContract(parameter.Type, sourceBackedContractNames));
+				if (hasContractParameter)
 					continue;
 
 				var key = BindingContext.CallableAbiContractKey(ns?.Name, function);
-				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
+				var hasSymbol = context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol);
+				if (!hasSymbol)
 					throw new PackageException("ANALYSIS", $"Missing bound public callable '{key}'.");
 
-				if (!result.TryAdd(key, symbol))
+				var isAdded = result.TryAdd(key, symbol);
+				if (!isAdded)
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}
 		}
@@ -712,20 +953,30 @@ internal static class PackCompilation
 	/// expansion. Public spelling is a serialization key, not an
 	/// alternative lookup for the selected callable.
 	/// </summary>
+	/// <returns>
+	/// A map from default-argument keys to bound declarations and parameter indexes.
+	/// </returns>
 	private static Dictionary<string, (FunctionSymbol Declaration, int Index)> CaptureCallableDefaultRequests(
 		BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var result = new Dictionary<string, (FunctionSymbol Declaration, int Index)>(StringComparer.Ordinal);
+
 		foreach (var unit in projectUnits)
 		{
 			var ns = unit.NamespaceDeclaration;
 			var members = ns is null ? unit.Members : ns.Members;
+
 			foreach (var function in members.OfType<FunctionDeclarationSyntax>())
 			{
-				if (function.Parameters.Count == 0 || !context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
+				if (function.Parameters.Count == 0)
+					continue;
+
+				var hasSymbol = context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol);
+				if (!hasSymbol)
 					continue;
 
 				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
+
 				for (var index = 0; index < function.Parameters.Count; index++)
 				{
 					var slot = symbol.DeclaredParameterStart + index;
@@ -741,6 +992,13 @@ internal static class PackCompilation
 		return result;
 	}
 
+	/// <summary>
+	/// Locates the standard library root for the project, preferring a local tree inside the
+	/// project directory and falling back to the host or current directory.
+	/// </summary>
+	/// <returns>
+	/// The standard library root path, or <see langword="null"/> when no tree is found.
+	/// </returns>
 	private static string? FindStdlibRoot(string projectDirectory)
 	{
 		var local = CompilationProjectLibraries.FindStandardLibraryPath(projectDirectory);
@@ -751,6 +1009,12 @@ internal static class PackCompilation
 			?? CompilationProjectLibraries.FindStandardLibraryPath(Directory.GetCurrentDirectory());
 	}
 
+	/// <summary>
+	/// Checks whether the given path is the root itself or resides beneath it.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when <paramref name="path"/> is under <paramref name="root"/>; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool IsPathUnder(string path, string root)
 	{
 		var fullPath = Path.GetFullPath(path);
@@ -762,16 +1026,27 @@ internal static class PackCompilation
 		var rootWithSeparator = fullRoot.EndsWith(Path.DirectorySeparatorChar)
 			? fullRoot
 			: fullRoot + Path.DirectorySeparatorChar;
+
 		return fullPath.StartsWith(rootWithSeparator, comparison);
 	}
 
+	/// <summary>
+	/// Formats each diagnostic as one or more human-readable lines for package error reporting.
+	/// </summary>
+	/// <returns>
+	/// A lazy sequence of formatted diagnostic lines in the original diagnostic order.
+	/// </returns>
 	private static IEnumerable<string> FormatDiagnostics(IEnumerable<Diagnostic> diagnostics)
 	{
 		foreach (var diagnostic in diagnostics)
 		{
 			var label = diagnostic.Id is null
-				? (diagnostic.Severity == DiagnosticSeverity.Warning ? "Analysis Warning" : "Compile Error")
-				: (diagnostic.Severity == DiagnosticSeverity.Warning ? $"Analysis Warning {diagnostic.Id}" : $"Compile Error {diagnostic.Id}");
+				? (diagnostic.Severity == DiagnosticSeverity.Warning
+					? "Analysis Warning"
+					: "Compile Error")
+				: (diagnostic.Severity == DiagnosticSeverity.Warning
+					? $"Analysis Warning {diagnostic.Id}"
+					: $"Compile Error {diagnostic.Id}");
 
 			foreach (var line in diagnostic.Context.FormatDiagnostic(label, diagnostic.Message, diagnostic.Span, compact: diagnostic.Severity == DiagnosticSeverity.Warning))
 			{
@@ -787,9 +1062,16 @@ internal static class PackCompilation
 /// </summary>
 internal static class CompilationProjectLibraries
 {
+	/// <summary>
+	/// Walks upward from the start directory to find the nearest valid standard library tree.
+	/// </summary>
+	/// <returns>
+	/// The path to the standard library root, or <see langword="null"/> when none is found.
+	/// </returns>
 	public static string? FindStandardLibraryPath(string startDir)
 	{
 		var dir = new DirectoryInfo(startDir);
+
 		while (dir is not null)
 		{
 			var libPath = Path.Combine(dir.FullName, "libraries");
@@ -809,6 +1091,9 @@ internal static class CompilationProjectLibraries
 	/// Mirrors <c>CompilationProject.IsStandardLibraryTree</c>: at least one Base-tier source
 	/// under a <c>Base</c> or <c>Base.*</c> module directory.
 	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the directory contains a Base-tier module source; otherwise <see langword="false"/>.
+	/// </returns>
 	public static bool IsStandardLibraryTree(string libraryRoot)
 	{
 		if (!Directory.Exists(libraryRoot))
@@ -817,19 +1102,30 @@ internal static class CompilationProjectLibraries
 		foreach (var moduleDirectory in Directory.EnumerateDirectories(libraryRoot))
 		{
 			var name = Path.GetFileName(moduleDirectory);
-			if (!string.Equals(name, "Base", StringComparison.Ordinal) &&
-				!name.StartsWith("Base.", StringComparison.Ordinal))
-			{
+			if (!IsBaseModuleDirectory(name))
 				continue;
-			}
 
-			if (Directory.EnumerateFiles(moduleDirectory, "*.cvl", SearchOption.AllDirectories).Any() ||
-				Directory.EnumerateFiles(moduleDirectory, "*.cv", SearchOption.AllDirectories).Any())
-			{
+			if (Directory.EnumerateFiles(moduleDirectory, "*.cvl", SearchOption.AllDirectories).Any())
 				return true;
-			}
+
+			if (Directory.EnumerateFiles(moduleDirectory, "*.cv", SearchOption.AllDirectories).Any())
+				return true;
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Checks whether a module directory name denotes the standard library Base tier.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> for <c>Base</c> or <c>Base.*</c> directory names; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsBaseModuleDirectory(string moduleName)
+	{
+		if (string.Equals(moduleName, "Base", StringComparison.Ordinal))
+			return true;
+
+		return moduleName.StartsWith("Base.", StringComparison.Ordinal);
 	}
 }

@@ -7,10 +7,14 @@ namespace Cvolo.Observability.Abstractions;
 /// </summary>
 public interface IOperationScope : IDisposable
 {
-	/// <summary>Operation id of this span; valid even when the scope is a no-op (empty string there).</summary>
+	/// <summary>
+	/// Operation id of this span; valid even when the scope is a no-op (empty string there).
+	/// </summary>
 	string OperationId { get; }
 
-	/// <summary>True once a terminal outcome has been recorded for this scope.</summary>
+	/// <summary>
+	/// Indicates whether a terminal outcome has been recorded for this scope.
+	/// </summary>
 	bool IsCompleted { get; }
 
 	/// <summary>

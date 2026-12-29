@@ -22,6 +22,10 @@ public sealed class ProjectSnapshot : IDisposable
 	private readonly IReadOnlyDictionary<DocumentId, DocumentSnapshot> _documents;
 	private readonly IReadOnlyList<ExternalSemanticUnit> _externalUnits;
 	private readonly IReadOnlyList<PackageSourceDocument> _packageSources;
+
+	/// <summary>
+	/// Optional pre-parsed compilation units used instead of parsing documents on demand.
+	/// </summary>
 	private readonly (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? _preparsed;
 	private readonly ObservedLazy<AnalyzedProject> _lazyAnalysis;
 	private readonly ObservedLazy<AnalyzedProject> _lazyDeclarationAnalysis;
@@ -32,13 +36,21 @@ public sealed class ProjectSnapshot : IDisposable
 	private readonly ICompilerObserver _eventObserver;
 	private string? _snapshotId;
 
+	/// <summary>
+	/// The retained semantic query store owned by this snapshot.
+	/// </summary>
 	internal QuerySnapshot SemanticQueries { get; private set; }
+
+	/// <summary>
+	/// The captured compilation inputs this snapshot binds and analyzes against.
+	/// </summary>
 	internal QueryInputs CompilationInputs { get; }
 
 	/// <summary>
 	/// The identifier of the project this snapshot belongs to.
 	/// </summary>
 	public ProjectId ProjectId { get; }
+
 	/// <summary>
 	/// The document identifiers, in snapshot order.
 	/// </summary>
@@ -47,7 +59,10 @@ public sealed class ProjectSnapshot : IDisposable
 	/// <summary>
 	/// The documents keyed by <see cref="DocumentId"/>.
 	/// </summary>
-	public IReadOnlyDictionary<DocumentId, DocumentSnapshot> Documents => _documents;
+	public IReadOnlyDictionary<DocumentId, DocumentSnapshot> Documents
+	{
+		get => _documents;
+	}
 
 	/// <summary>
 	/// The observer this snapshot reports lazy-analysis lifecycle to. Never null: snapshots
@@ -72,10 +87,14 @@ public sealed class ProjectSnapshot : IDisposable
 			}
 
 			var created = "snap-" + Guid.NewGuid().ToString("N");
+
 			return Interlocked.CompareExchange(ref _snapshotId, created, null) ?? created;
 		}
 	}
 
+	/// <summary>
+	/// Initializes the snapshot state and creates the lazy analysis slots over the captured inputs.
+	/// </summary>
 	private ProjectSnapshot(
 		ProjectId projectId,
 		IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents,
@@ -101,16 +120,47 @@ public sealed class ProjectSnapshot : IDisposable
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
-		_lazyAnalysis = new ObservedLazy<AnalyzedProject>(() => BinderAdapter.AnalyzeSnapshot(this), _eventObserver, "analysis", initialSnapshotId, this);
+		_lazyAnalysis = new ObservedLazy<AnalyzedProject>(
+			() => BinderAdapter.AnalyzeSnapshot(this),
+			_eventObserver,
+			"analysis",
+			initialSnapshotId,
+			this);
 		_lazyDeclarationAnalysis = new ObservedLazy<AnalyzedProject>(
-			() => BinderAdapter.AnalyzeDeclarationsSnapshot(this), _eventObserver, "declarations", initialSnapshotId, this);
-		_lazyNavigation = new ObservedLazy<NavigationIndex>(() => NavigationIndex.Build(this), _eventObserver, "navigation", initialSnapshotId, this);
-		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), _eventObserver, "code_fixes", initialSnapshotId, this);
-		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), _eventObserver, "occurrences", initialSnapshotId, this);
+			() => BinderAdapter.AnalyzeDeclarationsSnapshot(this),
+			_eventObserver,
+			"declarations",
+			initialSnapshotId,
+			this);
+		_lazyNavigation = new ObservedLazy<NavigationIndex>(
+			() => NavigationIndex.Build(this),
+			_eventObserver,
+			"navigation",
+			initialSnapshotId,
+			this);
+		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(
+			() => CodeFixIndex.Build(this),
+			_eventObserver,
+			"code_fixes",
+			initialSnapshotId,
+			this);
+		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(
+			() => OccurrenceIndex.Build(this),
+			_eventObserver,
+			"occurrences",
+			initialSnapshotId,
+			this);
 		_lazyParsedUnits = new ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>>(
-			() => ParserAdapter.ParseFresh(_documents, _eventObserver, CompilationInputs).UnitsByDocument, _eventObserver, "parsed_units", initialSnapshotId, this);
+			() => ParserAdapter.ParseFresh(_documents, _eventObserver, CompilationInputs).UnitsByDocument,
+			_eventObserver,
+			"parsed_units",
+			initialSnapshotId,
+			this);
 	}
 
+	/// <summary>
+	/// Creates a snapshot that owns its documents and assigns this snapshot as their owner.
+	/// </summary>
 	internal static ProjectSnapshot CreateOwned(
 		ProjectId projectId,
 		IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents,
@@ -151,6 +201,7 @@ public sealed class ProjectSnapshot : IDisposable
 	public AnalysisReadyHandleV1 PrepareAnalysisV1()
 	{
 		_ = GetAnalysis();
+
 		return new AnalysisReadyHandleV1(this);
 	}
 
@@ -169,6 +220,7 @@ public sealed class ProjectSnapshot : IDisposable
 
 			var lease = new PinLease(this, SemanticQueries.Pin());
 			_activePins.Add(lease);
+
 			return lease;
 		}
 	}
@@ -188,6 +240,9 @@ public sealed class ProjectSnapshot : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Whether at least one live pin lease currently retains this snapshot's semantic results.
+	/// </summary>
 	internal bool IsPinned
 	{
 		get
@@ -230,6 +285,7 @@ public sealed class ProjectSnapshot : IDisposable
 		{
 			var previous = SemanticQueries;
 			var replacement = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous: null, observer: _eventObserver, mode: previous.Mode);
+
 			foreach (var lease in _activePins)
 			{
 				lease.AddStorePin(replacement.Pin());
@@ -240,6 +296,9 @@ public sealed class ProjectSnapshot : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Returns the lazily computed full semantic analysis of this snapshot.
+	/// </summary>
 	internal AnalyzedProject GetAnalysis()
 	{
 		return _lazyAnalysis.Value;
@@ -255,11 +314,17 @@ public sealed class ProjectSnapshot : IDisposable
 		return _lazyDeclarationAnalysis.Value;
 	}
 
+	/// <summary>
+	/// Returns the lazily built navigation index for this snapshot.
+	/// </summary>
 	internal NavigationIndex GetNavigationIndex()
 	{
 		return _lazyNavigation.Value;
 	}
 
+	/// <summary>
+	/// Returns the lazily built code-fix index for this snapshot.
+	/// </summary>
 	internal CodeFixIndex GetCodeFixIndex()
 	{
 		return _lazyCodeFixes.Value;
@@ -290,10 +355,22 @@ public sealed class ProjectSnapshot : IDisposable
 	/// snapshot's binding. They have no <see cref="DocumentId"/> and never appear in
 	/// <see cref="Documents"/>.
 	/// </summary>
-	internal IReadOnlyList<ExternalSemanticUnit> ExternalUnits => _externalUnits;
+	internal IReadOnlyList<ExternalSemanticUnit> ExternalUnits
+	{
+		get => _externalUnits;
+	}
 
-	internal IReadOnlyList<PackageSourceDocument> PackageSources => _packageSources;
+	/// <summary>
+	/// The package source documents retained by this snapshot.
+	/// </summary>
+	internal IReadOnlyList<PackageSourceDocument> PackageSources
+	{
+		get => _packageSources;
+	}
 
+	/// <summary>
+	/// The base SDK source files that contributed to this snapshot's binding.
+	/// </summary>
 	internal IReadOnlyList<string> BaseSourceFiles { get; }
 
 	/// <summary>
@@ -305,6 +382,9 @@ public sealed class ProjectSnapshot : IDisposable
 		return NavigationService.GetDefinitions(this, symbol);
 	}
 
+	/// <summary>
+	/// Returns the source declarations of <paramref name="symbol"/> inside captured package sources.
+	/// </summary>
 	public IReadOnlyList<PackageSourceDefinition> GetPackageSourceDefinitions(SymbolId symbol)
 	{
 		return NavigationService.GetPackageSourceDefinitions(this, symbol);
@@ -321,6 +401,9 @@ public sealed class ProjectSnapshot : IDisposable
 		return ImplementationNavigation.GetImplementations(this, symbol);
 	}
 
+	/// <summary>
+	/// Returns the code fixes whose primary spans intersect <paramref name="range"/> in a document.
+	/// </summary>
 	public IReadOnlyList<CodeFixInfo> GetCodeFixes(DocumentId document, TextSpan range)
 	{
 		if (!_documents.ContainsKey(document))
@@ -329,11 +412,17 @@ public sealed class ProjectSnapshot : IDisposable
 		return CodeFixService.GetCodeFixes(this, document, range);
 	}
 
+	/// <summary>
+	/// Resolves the complete edit set of a compiler-provided code fix against this snapshot.
+	/// </summary>
 	public CodeFixResolution ResolveCodeFix(CodeFixId fix)
 	{
 		return CodeFixService.ResolveCodeFix(this, fix);
 	}
 
+	/// <summary>
+	/// Attempts to find a captured package source document by its absolute path.
+	/// </summary>
 	public bool TryGetPackageSource(string filePath, out PackageSourceDocument source)
 	{
 		ArgumentNullException.ThrowIfNull(filePath);
@@ -343,19 +432,24 @@ public sealed class ProjectSnapshot : IDisposable
 			? StringComparison.OrdinalIgnoreCase
 			: StringComparison.Ordinal;
 
-		foreach (PackageSourceDocument item in _packageSources)
+		foreach (var item in _packageSources)
 		{
 			if (string.Equals(item.FilePath, candidate, comparison))
 			{
 				source = item;
+
 				return true;
 			}
 		}
 
 		source = null!;
+
 		return false;
 	}
 
+	/// <summary>
+	/// Returns the captured source documents belonging to the given package id and version.
+	/// </summary>
 	public IReadOnlyList<PackageSourceDocument> GetPackageSources(string packageId, string version)
 	{
 		ArgumentNullException.ThrowIfNull(packageId);
@@ -363,10 +457,14 @@ public sealed class ProjectSnapshot : IDisposable
 
 		var result = new List<PackageSourceDocument>();
 
-		foreach (PackageSourceDocument source in _packageSources)
+		foreach (var source in _packageSources)
 		{
-			if (string.Equals(source.PackageId, packageId, StringComparison.OrdinalIgnoreCase)
-				&& string.Equals(source.Version, version, StringComparison.Ordinal))
+			if (!string.Equals(source.PackageId, packageId, StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+
+			if (string.Equals(source.Version, version, StringComparison.Ordinal))
 			{
 				result.Add(source);
 			}
@@ -399,15 +497,10 @@ public sealed class ProjectSnapshot : IDisposable
 	public RenameResult RenameSymbol(SymbolId symbol, string newName)
 	{
 		ArgumentNullException.ThrowIfNull(newName);
+
 		return ReferenceRenameService.Rename(this, symbol, newName);
 	}
 
-	/// <summary>
-	/// Returns the editor CodeLens entries for one document: a semantic reference count per named
-	/// declaration (zero included), a compact layout summary per concrete type, and native-linkage
-	/// facts for declarations with resolved interop metadata. The whole document is answered from one
-	/// batched snapshot pass.
-	/// </summary>
 	/// <summary>
 	/// Returns deterministic developer HIR inspection dumps for the source
 	/// declarations in <paramref name="document"/>. Concrete, recovery,
@@ -436,6 +529,12 @@ public sealed class ProjectSnapshot : IDisposable
 		return MirDumpService.GetMirDump(this, document);
 	}
 
+	/// <summary>
+	/// Returns the editor CodeLens entries for one document: a semantic reference count per named
+	/// declaration (zero included), a compact layout summary per concrete type, and native-linkage
+	/// facts for declarations with resolved interop metadata. The whole document is answered from one
+	/// batched snapshot pass.
+	/// </summary>
 	public IReadOnlyList<ToolingCodeLensInfo> GetCodeLenses(DocumentId document, ToolingCodeLensOptions? options = null)
 	{
 		if (!_documents.ContainsKey(document))
@@ -509,13 +608,17 @@ public sealed class ProjectSnapshot : IDisposable
 		return TypeHierarchyNavigation.ByName(this, _documents[document], name);
 	}
 
-	/// <summary>Returns the direct declared bases of the contract named by <paramref name="symbol"/>.</summary>
+	/// <summary>
+	/// Returns the direct declared bases of the contract named by <paramref name="symbol"/>.
+	/// </summary>
 	public IReadOnlyList<ToolingHierarchyItem> GetSupertypes(SymbolId symbol)
 	{
 		return TypeHierarchyNavigation.Supertypes(this, symbol);
 	}
 
-	/// <summary>Returns the contracts that directly declare the contract named by <paramref name="symbol"/> as a base.</summary>
+	/// <summary>
+	/// Returns the contracts that directly declare the contract named by <paramref name="symbol"/> as a base.
+	/// </summary>
 	public IReadOnlyList<ToolingHierarchyItem> GetSubtypes(SymbolId symbol)
 	{
 		return TypeHierarchyNavigation.Subtypes(this, symbol);
@@ -573,13 +676,28 @@ public sealed class ProjectSnapshot : IDisposable
 			newDocuments[id] = new DocumentSnapshot(id, old.FilePath, text, null);
 		}
 
-		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
-		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode);
+		var externalUnits = _externalUnits
+			.Select(unit => unit.CreateIndependentUnit())
+			.ToArray();
+
+		return CreateOwned(
+			ProjectId,
+			newDocuments,
+			externalUnits,
+			_packageSources,
+			BaseSourceFiles,
+			observer: Observer,
+			previous: this,
+			queryMode: queryMode);
 	}
 
+	/// <summary>
+	/// Detaches one pin lease and disposes the store pins it retained outside the ownership gate.
+	/// </summary>
 	private void ReleasePin(PinLease lease)
 	{
 		List<IDisposable> storePins;
+
 		lock (_ownershipGate)
 		{
 			if (!_activePins.Remove(lease))
@@ -594,23 +712,36 @@ public sealed class ProjectSnapshot : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Tracks one live pin lease and the store pins it must release when disposed.
+	/// </summary>
 	private sealed class PinLease(ProjectSnapshot owner, IDisposable firstStorePin) : IDisposable
 	{
 		private readonly List<IDisposable> _storePins = [firstStorePin];
 		private int _disposed;
 
+		/// <summary>
+		/// Adds another store pin to release when this lease is disposed.
+		/// </summary>
 		public void AddStorePin(IDisposable storePin)
 		{
 			_storePins.Add(storePin);
 		}
 
+		/// <summary>
+		/// Transfers ownership of the retained store pins to the caller and clears this lease.
+		/// </summary>
 		public List<IDisposable> TakeStorePins()
 		{
 			var pins = new List<IDisposable>(_storePins);
 			_storePins.Clear();
+
 			return pins;
 		}
 
+		/// <summary>
+		/// Releases the lease once and detaches it from the owning snapshot.
+		/// </summary>
 		public void Dispose()
 		{
 			if (Interlocked.Exchange(ref _disposed, 1) == 0)

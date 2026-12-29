@@ -21,6 +21,8 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 	/// Emits every admitted module global exactly once from the verified
 	/// storage and initializer schedule.
 	/// </summary>
+	/// <param name="storage">Prepared global storage entries to emit.</param>
+	/// <param name="staticDelegate">Callback producing static function relocation values.</param>
 	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage> storage, Func<PreparedGlobalStorage, LLVMValueRef> staticDelegate)
 	{
 		foreach (var selected in storage)
@@ -35,6 +37,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
 				? codegen.Int8Type
 				: _codegen.Types.Lower(selected.Type);
+
 			if (!_codegen.PhysicalContracts.TryGetLayout(selected.Type, out var layout))
 				throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
 
@@ -87,6 +90,13 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		};
 	}
 
+	/// <summary>
+	/// Checks whether the storage type supports a zero initializer.
+	/// </summary>
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <returns>
+	/// Whether zero storage is valid for the type.
+	/// </returns>
 	private static bool SupportsZeroStorage(TypeSymbol type)
 	{
 		if (type.Equals(TypeSymbol.Void))
@@ -98,11 +108,26 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		return type is not UnionTypeSymbol { IsCanonicalOption: true };
 	}
 
+	/// <summary>
+	/// Checks whether the storage type supports an integer initializer.
+	/// </summary>
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <returns>
+	/// Whether integer storage is valid for the type.
+	/// </returns>
 	private static bool SupportsIntegerStorage(TypeSymbol type)
 	{
 		return type.Equals(TypeSymbol.Bool) || TypeSymbol.IsIntegerType(type) || type is EnumTypeSymbol;
 	}
 
+	/// <summary>
+	/// Checks whether the storage type matches a floating-point initializer.
+	/// </summary>
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <param name="floating">Floating-point initializer to validate.</param>
+	/// <returns>
+	/// Whether the initializer matches the storage type.
+	/// </returns>
 	private static bool SupportsFloatingStorage(TypeSymbol type, StaticFloatingInitializer floating)
 	{
 		return floating.IsSingle ? type.Equals(TypeSymbol.Float) : type.Equals(TypeSymbol.Double);
@@ -115,6 +140,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 	{
 		var physicalFields = _codegen.AggregateLayout.GetPhysicalFields(structure).ToArray();
 		var physicalNames = physicalFields.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
+
 		foreach (var key in aggregate.Fields.Keys)
 		{
 			if (!physicalNames.Contains(key))
@@ -122,6 +148,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		}
 
 		var fields = new List<LLVMValueRef>();
+
 		foreach (var field in physicalFields)
 		{
 			if (!aggregate.Fields.TryGetValue(field.Name, out var plan))
@@ -140,6 +167,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 	{
 		var elementType = _codegen.Types.Lower(array.ElementType);
 		var element = EncodeInitializer(array.ElementType, repeated.Element, elementType);
+
 		return LLVMValueRef.CreateConstArray(elementType, Enumerable.Repeat(element, array.Size).ToArray());
 	}
 
@@ -162,7 +190,9 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		};
 
 		if (layout.AlignmentCarrier is { } carrier)
+		{
 			fields.Add(LLVMValueRef.CreateConstNull(LLVMTypeRef.CreateArray(_codegen.Types.Lower(carrier), 0)));
+		}
 
 		return LLVMValueRef.CreateConstNamedStruct(llvmType, fields.ToArray());
 	}
@@ -177,12 +207,18 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		if (type.IsNative || !_codegen.Globals.TryGetValue(relocation.FunctionName, out var target)
 			|| !_codegen.FunctionTypes.TryGetValue(relocation.FunctionName, out var targetType))
 		{
-			throw new InvalidOperationException($"Static delegate target '{relocation.FunctionName}' has no compatible declaration.");
+			var missingTargetMessage = $"Static delegate target '{relocation.FunctionName}' has no compatible declaration.";
+
+			throw new InvalidOperationException(missingTargetMessage);
 		}
 
 		if (forwardingAbi is not null && (!forwardingAbi.HasHiddenContext || !forwardingAbi.Return.SemanticType.Identity.Equals(type.ReturnType.Identity)
 			|| !forwardingAbi.Parameters.Select(parameter => parameter.SemanticType.Identity).SequenceEqual(type.Parameters.Select(parameter => parameter.Type.Identity))))
-			throw new InvalidOperationException("Prepared static forwarding ABI disagrees with its delegate storage.");
+		{
+			var forwardingFailureMessage = "Prepared static forwarding ABI disagrees with its delegate storage.";
+
+			throw new InvalidOperationException(forwardingFailureMessage);
+		}
 
 		var thunkType = forwardingAbi is null
 			? InternalAbiLowering.Build(_codegen, type.ReturnType, type.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true)
@@ -196,16 +232,22 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			thunk = _codegen.Module.AddFunction(thunkName, thunkType);
 			thunk.Linkage = LLVMLinkage.LLVMInternalLinkage;
 			var builder = _codegen.LLVMContext.CreateBuilder();
+
 			try
 			{
 				builder.PositionAtEnd(_codegen.LLVMContext.AppendBasicBlock(thunk, "entry"));
 				var arguments = Enumerable.Range(1, parameterCount).Select(index => thunk.GetParam((uint)index)).ToArray();
 				var isVoid = returnType.Equals(TypeSymbol.Void);
 				var result = builder.BuildCall2(targetType, target, arguments, isVoid ? "" : "static_group_call");
+
 				if (isVoid)
+				{
 					builder.BuildRetVoid();
+				}
 				else
+				{
 					builder.BuildRet(result);
+				}
 			}
 			finally
 			{
@@ -214,6 +256,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 		}
 
 		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+
 		return LlvmContextTypes.ConstStruct(_codegen.LLVMContext, [thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
 	}
 

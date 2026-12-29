@@ -31,19 +31,44 @@ public sealed class OptionalChainExpressionSyntax(
 	string memberName,
 	IReadOnlyList<ExpressionSyntax>? arguments) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of an optional chain expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.OptionalChainExpression;
+
+	/// <summary>
+	/// The receiver expression whose chain is evaluated conditionally.
+	/// </summary>
 	public ExpressionSyntax Receiver { get; } = receiver;
+
+	/// <summary>
+	/// The accessed member name.
+	/// </summary>
 	public string MemberName { get; } = memberName;
+
+	/// <summary>
+	/// The invocation arguments, or null for field access.
+	/// </summary>
 	public IReadOnlyList<ExpressionSyntax>? Arguments { get; } = arguments;
+
+	/// <summary>
+	/// True when the optional chain invokes a method rather than reading a field.
+	/// </summary>
 	public bool IsInvocation => Arguments is not null;
 
+	/// <summary>
+	/// Returns the receiver and invocation arguments as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield return Receiver;
+
 		if (Arguments is not null)
 		{
 			foreach (var argument in Arguments)
+			{
 				yield return argument;
+			}
 		}
 	}
 }

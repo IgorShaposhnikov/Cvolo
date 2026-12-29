@@ -56,9 +56,9 @@ internal static class BinderAdapter
 	/// (so the binder context is available to completion even when an unrelated document has parse
 	/// errors). Bind diagnostics are only merged into the result when no parse errors remain,
 	/// preserving the existing diagnostics contract.
-	/// Instrumented with a <c>bind.project</c> operation (§38): parse spans come from
+	/// Instrumented with a <c>bind.project</c> operation (Â§38): parse spans come from
 	/// ParserAdapter, pass spans from Binder, and degraded/faulted states are recorded
-	/// honestly without changing semantics (§12).
+	/// honestly without changing semantics (Â§12).
 	/// </summary>
 	public static AnalyzedProject AnalyzeSnapshot(ProjectSnapshot snapshot)
 	{
@@ -78,9 +78,11 @@ internal static class BinderAdapter
 		});
 
 		AnalyzedProject result;
+
 		try
 		{
 			result = AnalyzeCore(snapshot, observer, analysisScope.OperationId, out var degradedReason);
+
 			if (degradedReason is null)
 			{
 				analysisScope.Complete("success");
@@ -93,7 +95,7 @@ internal static class BinderAdapter
 		catch (Exception ex)
 		{
 			// Record the fault honestly and rethrow: exception caching/propagation semantics
-			// are owned by ProjectSnapshot's Lazy and must not change (never mask, §12).
+			// are owned by ProjectSnapshot's Lazy and must not change (never mask, Â§12).
 			observer.Emit(new CompilerEvent
 			{
 				Event = "analysis.faulted",
@@ -107,6 +109,7 @@ internal static class BinderAdapter
 				Attributes = ExceptionFacts.Describe(ex, includeStack: false),
 			});
 			analysisScope.Complete("faulted", reason: "exception");
+
 			throw;
 		}
 
@@ -120,26 +123,39 @@ internal static class BinderAdapter
 	/// validation, flow, safety, ownership, and body-graph publication remain
 	/// untouched for callers that request the full analysis.
 	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot whose declarations are analyzed.
+	/// </param>
+	/// <returns>
+	/// The declaration-level analysis result without body validation or semantic publication.
+	/// </returns>
 	public static AnalyzedProject AnalyzeDeclarationsSnapshot(ProjectSnapshot snapshot)
 	{
 		var (units, unitsByDocument, parseDiagnostics) = snapshot.ParseAll();
 		BindingContext? binderContext = null;
+
 		if (units.Count != 0 || snapshot.ExternalUnits.Count != 0)
 		{
 			var (compilation, allUnits) = PrepareCompilation(snapshot, units, pass: 0);
 			if (allUnits.Count != 0)
+			{
 				compilation.BindDeclarations(allUnits);
+			}
 
 			binderContext = compilation.Binder.Context;
 		}
 
 		var diagnostics = parseDiagnostics.ToList();
+
 		if (binderContext is not null)
 		{
 			var docByFilePath = snapshot.Documents.ToDictionary(
-				pair => pair.Value.FilePath, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+				documentEntry => documentEntry.Value.FilePath,
+				documentEntry => documentEntry.Key,
+				StringComparer.OrdinalIgnoreCase);
 			diagnostics.AddRange(DiagnosticAdapter.ConvertDiagnostics(
-				binderContext.Diagnostics, docByFilePath));
+				binderContext.Diagnostics,
+				docByFilePath));
 		}
 
 		return new AnalyzedProject
@@ -152,17 +168,36 @@ internal static class BinderAdapter
 		};
 	}
 
+	/// <summary>
+	/// Creates the shared compilation service and prepares the source and package units for a
+	/// binding pass over a snapshot.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot supplying semantic queries, packages, and base sources.
+	/// </param>
+	/// <param name="units">
+	/// The parsed compilation units to register.
+	/// </param>
+	/// <param name="pass">
+	/// The binding pass index; later passes use independent package units.
+	/// </param>
+	/// <returns>
+	/// The prepared compilation service and the ordered unit list to bind.
+	/// </returns>
 	private static (CompilationService Compilation, List<CompilationUnitSyntax> AllUnits) PrepareCompilation(
 		ProjectSnapshot snapshot, IReadOnlyList<CompilationUnitSyntax> units, int pass)
 	{
-		var compilation = CompilationService.FromQuerySnapshot(snapshot.SemanticQueries,
+		var compilation = CompilationService.FromQuerySnapshot(
+			snapshot.SemanticQueries,
 			WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
 
 		// Map AST units to compilation contexts for the binder.
 		foreach (var unit in units)
 		{
 			if (unit.Context is not null)
+			{
 				compilation.RegisterSourceUnit(unit, unit.Context);
+			}
 		}
 
 		// Package/artifact units carry the same declarations the compiler binds. Add them to
@@ -172,30 +207,60 @@ internal static class BinderAdapter
 		// This ordering affects Tooling's recovery binding only; every
 		// duplicate still receives the compiler's CVL4054 diagnostic.
 		var allUnits = units
-			.OrderByDescending(unit => (unit.NamespaceDeclaration?.Members ?? unit.Members)
-				.OfType<StructDeclarationSyntax>().Sum(declaration => declaration.Fields.Count))
+			.OrderByDescending(unit =>
+				(unit.NamespaceDeclaration?.Members ?? unit.Members)
+					.OfType<StructDeclarationSyntax>()
+					.Sum(declaration => declaration.Fields.Count))
 			.ThenBy(unit => unit.Context?.FilePath, StringComparer.OrdinalIgnoreCase)
 			.ToList();
 		var packageInputs = new List<WorkspacePackageBindingInput>(snapshot.ExternalUnits.Count);
+
 		for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
 		{
 			var external = pass == 0 ? snapshot.ExternalUnits[externalIndex] : snapshot.ExternalUnits[externalIndex].CreateIndependentUnit();
 			var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
-			IReadOnlyDictionary<string, ImportedDefaultCertificate>? certificates = null;
 			var defaults = external.GetImportedDefaultabilityCertificates();
-			certificates = defaults?.ToDictionary(pair => pair.Key,
-				pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
+			IReadOnlyDictionary<string, ImportedDefaultCertificate>? certificates = defaults?.ToDictionary(
+				certificate => certificate.Key,
+				certificate => new ImportedDefaultCertificate(certificate.Value.State, certificate.Value.Reason, certificate.Value.Fingerprint),
 				StringComparer.Ordinal);
 
-			packageInputs.Add(new WorkspacePackageBindingInput(external.Unit, package.IsApi, package.PackageId,
-				package.Version, package.ArtifactFingerprint, certificates, external.StructLayouts, external.UnionLayouts,
+			packageInputs.Add(new WorkspacePackageBindingInput(
+				external.Unit,
+				package.IsApi,
+				package.PackageId,
+				package.Version,
+				package.ArtifactFingerprint,
+				certificates,
+				external.StructLayouts,
+				external.UnionLayouts,
 				external.AbiContracts));
 		}
 
 		compilation.RegisterWorkspacePackages(packageInputs, allUnits, snapshot.BaseSourceFiles);
+
 		return (compilation, allUnits);
 	}
 
+	/// <summary>
+	/// Runs the two-pass parse and bind pipeline, publishes inspection facts for successful
+	/// binds, and reconciles semantic diagnostics on damaged documents.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The project snapshot being analyzed.
+	/// </param>
+	/// <param name="observer">
+	/// The observer that receives bind and degradation events.
+	/// </param>
+	/// <param name="bindOperationId">
+	/// The active project bind operation identifier.
+	/// </param>
+	/// <param name="degradedReason">
+	/// Receives the degradation reason when binding falls back to syntax-only analysis.
+	/// </param>
+	/// <returns>
+	/// The analyzed project result for the snapshot.
+	/// </returns>
 	private static AnalyzedProject AnalyzeCore(ProjectSnapshot snapshot, ICompilerObserver observer, string? bindOperationId, out string? degradedReason)
 	{
 		degradedReason = null;
@@ -222,6 +287,7 @@ internal static class BinderAdapter
 			binderContext = null;
 			binderDiagnostics = null;
 			semanticSnapshot = null;
+
 			if (units.Count == 0 && snapshot.ExternalUnits.Count == 0)
 				break;
 
@@ -233,7 +299,7 @@ internal static class BinderAdapter
 				compilation.BindAndValidateImports(allUnits, observer, bindOperationId);
 				binderContext = binder.Context;
 			}
-			catch (NullReferenceException) when (parseDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+			catch (NullReferenceException) when (parseDiagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			{
 				// A malformed editor buffer can yield an incomplete syntax graph.
 				// Never cache the exception in ProjectSnapshot's Lazy analysis:
@@ -245,7 +311,7 @@ internal static class BinderAdapter
 				semanticSnapshot = null;
 				degradedReason = "binder_exception_with_parse_errors";
 
-				// Degradation is recorded as such — never as a successful analysis (§12).
+				// Degradation is recorded as such â€” never as a successful analysis (Â§12).
 				observer.Emit(new CompilerEvent
 				{
 					Event = "analysis.degraded",
@@ -262,7 +328,7 @@ internal static class BinderAdapter
 						new KeyValuePair<string, string>("fallback", "syntax_only"),
 						new KeyValuePair<string, string>(
 							"parseErrorCount",
-							parseDiagnostics.Count(d => d.Severity == DiagnosticSeverity.Error).ToString()),
+							parseDiagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToString()),
 					],
 				});
 			}
@@ -271,17 +337,24 @@ internal static class BinderAdapter
 			{
 				binderDiagnostics = binder.Diagnostics;
 				semanticSnapshot = compilation.PublishInspectionSnapshot();
-				if (pass == 0 && AmbiguousDeclarationRecovery.TryRecover(snapshot, binderContext, unitsByDocument) is { } repaired)
+
+				if (pass == 0)
 				{
-					(units, unitsByDocument, parseDiagnostics) = repaired;
-					snapshot.RestartSemanticQueriesForRecovery();
-					continue;
+					if (AmbiguousDeclarationRecovery.TryRecover(snapshot, binderContext, unitsByDocument) is { } repaired)
+					{
+						(units, unitsByDocument, parseDiagnostics) = repaired;
+						snapshot.RestartSemanticQueriesForRecovery();
+
+						continue;
+					}
 				}
 			}
+
 			break;
 		}
 
 		allDiagnostics.AddRange(parseDiagnostics);
+
 		// Parser recovery diagnostics own damaged spans. During parse errors
 		// publish only provenance-stable duplicate-type binder findings, not
 		// synthetic follow-on errors from incomplete statements.
@@ -293,8 +366,8 @@ internal static class BinderAdapter
 			// Only semantic errors *inside the damaged document* need recovery
 			// filtering; unaffected documents retain their normal diagnostics.
 			var syntaxErrorDocuments = parseDiagnostics
-				.Where(d => d.Severity == DiagnosticSeverity.Error)
-				.Select(d => d.Location.DocumentId)
+				.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+				.Select(diagnostic => diagnostic.Location.DocumentId)
 				.ToHashSet();
 			if (syntaxErrorDocuments.Count > 0)
 			{
@@ -306,6 +379,7 @@ internal static class BinderAdapter
 				// target in the final recovered tree. Never publish a semantic
 				// error solely because ANTLR synthesized a missing token.
 				var writtenTargets = new HashSet<(DocumentId Document, int Start, int Length)>();
+
 				foreach (var (documentId, unit) in unitsByDocument)
 				{
 					if (unit is null)
@@ -317,23 +391,28 @@ internal static class BinderAdapter
 							{
 								Operator: "=",
 								Left: IdentifierExpressionSyntax target
-							} && target.Span.Start >= 0 && target.Span.Length > 0)
+							})
+						{
+							if (target.Span.Start < 0)
+							{
+								continue;
+							}
+
+							if (target.Span.Length <= 0)
+							{
+								continue;
+							}
+
 							writtenTargets.Add((documentId, target.Span.Start, target.Span.Length));
+						}
 					}
 				}
 
-				var keptSemantic = semantic.Where(d =>
-					// Parser-clean documents can be semantically invalid even
-					// while a neighboring file is incomplete in the editor.
-					!syntaxErrorDocuments.Contains(d.Location.DocumentId)
-					|| d.Id == DiagnosticIds.DuplicateTypeDefinition
-					|| (d.Id == DiagnosticIds.CannotAssignToImmutableVariable
-						&& writtenTargets.Contains((
-							d.Location.DocumentId,
-							d.Location.Span.Start,
-							d.Location.Span.Length)))).ToList();
+				var keptSemantic = semantic
+					.Where(diagnostic => ShouldKeepSemanticDiagnostic(diagnostic, syntaxErrorDocuments, writtenTargets))
+					.ToList();
 
-				// Suppression is a real diagnostics-contract decision — make it visible (§38).
+				// Suppression is a real diagnostics-contract decision â€” make it visible (Â§38).
 				var suppressedCount = semantic.Count - keptSemantic.Count;
 				if (suppressedCount > 0)
 				{
@@ -358,7 +437,9 @@ internal static class BinderAdapter
 				allDiagnostics.AddRange(keptSemantic);
 			}
 			else
+			{
 				allDiagnostics.AddRange(semantic);
+			}
 		}
 
 		return new AnalyzedProject
@@ -370,7 +451,55 @@ internal static class BinderAdapter
 			SemanticSnapshot = semanticSnapshot,
 		};
 	}
-	/// <summary>Walk only original/recovered AST nodes, never lexer guesses.</summary>
+
+	/// <summary>
+	/// Decides whether a semantic diagnostic survives recovery when its document also has parse
+	/// errors, retaining parser-clean documents and proven assignment-immutability findings.
+	/// </summary>
+	/// <param name="diagnostic">
+	/// The semantic diagnostic being filtered.
+	/// </param>
+	/// <param name="syntaxErrorDocuments">
+	/// The documents that contain parse errors.
+	/// </param>
+	/// <param name="writtenTargets">
+	/// The written assignment targets present in the recovered trees.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the diagnostic must be kept; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
+	private static bool ShouldKeepSemanticDiagnostic(
+		Diagnostic diagnostic,
+		HashSet<DocumentId> syntaxErrorDocuments,
+		HashSet<(DocumentId Document, int Start, int Length)> writtenTargets)
+	{
+		// Parser-clean documents can be semantically invalid even
+		// while a neighboring file is incomplete in the editor.
+		if (!syntaxErrorDocuments.Contains(diagnostic.Location.DocumentId))
+			return true;
+
+		if (diagnostic.Id == DiagnosticIds.DuplicateTypeDefinition)
+			return true;
+
+		if (diagnostic.Id != DiagnosticIds.CannotAssignToImmutableVariable)
+			return false;
+
+		return writtenTargets.Contains((
+			diagnostic.Location.DocumentId,
+			diagnostic.Location.Span.Start,
+			diagnostic.Location.Span.Length));
+	}
+
+	/// <summary>
+	/// Walks only original or recovered AST nodes, never lexer guesses.
+	/// </summary>
+	/// <param name="node">
+	/// The root node to traverse, or <see langword="null"/> when no node is available.
+	/// </param>
+	/// <returns>
+	/// The root node followed by every descendant in traversal order.
+	/// </returns>
 	private static IEnumerable<SyntaxNode> Descendants(SyntaxNode? node)
 	{
 		if (node is null)

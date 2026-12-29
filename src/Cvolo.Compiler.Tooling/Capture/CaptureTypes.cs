@@ -5,17 +5,32 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum CapturedExternalUnitKind
 {
+	/// <summary>
+	/// A compiled package API surface exposed as an external semantic unit.
+	/// </summary>
 	ExternalPackageApi,
+
+	/// <summary>
+	/// A package source template materialized as an external semantic unit.
+	/// </summary>
 	PackageTemplate,
 }
 
 /// <summary>
 /// Immutable description of a project universe capture request.
 /// </summary>
-/// <param name="ProjectPath">Path to the project file (<c>.cvlproj</c>) or a directory containing one.</param>
-/// <param name="SourceOverrides">Authoritative in-memory text (editor overlays) keyed by full source path.</param>
-/// <param name="LibraryPaths">Explicit library roots supplied by the host.</param>
-/// <param name="RequestedTarget">Requested target descriptor. <see langword="null"/> or a host/default value is supported by P1.</param>
+/// <param name="ProjectPath">
+/// Path to the project file (<c>.cvlproj</c>) or a directory containing one.
+/// </param>
+/// <param name="SourceOverrides">
+/// Authoritative in-memory text (editor overlays) keyed by full source path.
+/// </param>
+/// <param name="LibraryPaths">
+/// Explicit library roots supplied by the host.
+/// </param>
+/// <param name="RequestedTarget">
+/// Requested target descriptor. <see langword="null"/> or a host/default value is supported by P1.
+/// </param>
 /// <param name="AllowRestore">
 /// When <see langword="true"/>, a manifest-backed project may restore missing packages while capturing.
 /// Defaults to <see langword="false"/> so an incremental capture never triggers package restore as a
@@ -34,9 +49,24 @@ public sealed record ToolingCaptureRequest(
 /// </summary>
 public enum CapturedSourceOrigin
 {
+	/// <summary>
+	/// A source file provided by the base SDK.
+	/// </summary>
 	BaseSdk,
+
+	/// <summary>
+	/// A source file provided by the system SDK.
+	/// </summary>
 	SystemSdk,
+
+	/// <summary>
+	/// A source file belonging to the captured project itself.
+	/// </summary>
 	Project,
+
+	/// <summary>
+	/// A source file supplied by a resolved package.
+	/// </summary>
 	Package,
 }
 
@@ -100,6 +130,9 @@ public sealed record CapturedStructLayout(
 	IReadOnlyList<CapturedStructLayoutField> Fields,
 	IReadOnlyList<CapturedStructLayoutPadding> Padding);
 
+/// <summary>
+/// Tooling-owned projection of one stored field in a producer-authored struct layout.
+/// </summary>
 public sealed record CapturedStructLayoutField(
 	string Name,
 	string Type,
@@ -109,6 +142,9 @@ public sealed record CapturedStructLayoutField(
 	long Size,
 	long Alignment);
 
+/// <summary>
+/// Tooling-owned projection of one padding region in a producer-authored struct layout.
+/// </summary>
 public sealed record CapturedStructLayoutPadding(long Offset, long Size, string Kind);
 
 /// <summary>
@@ -165,11 +201,34 @@ public sealed record FrozenUniverseCapture(
 /// </summary>
 public enum CaptureUnavailableReason
 {
+	/// <summary>
+	/// The requested target is not supported by the capture pipeline.
+	/// </summary>
 	UnsupportedTarget,
+
+	/// <summary>
+	/// The requested build configuration is not supported by the capture pipeline.
+	/// </summary>
 	UnsupportedConfiguration,
+
+	/// <summary>
+	/// A dependency required for the universe has not been materialized.
+	/// </summary>
 	UnmaterializedDependency,
+
+	/// <summary>
+	/// Two observations of the same external input disagreed during capture.
+	/// </summary>
 	InconsistentExternalObservation,
+
+	/// <summary>
+	/// The captured inputs changed while the capture was running.
+	/// </summary>
 	CaptureUnstable,
+
+	/// <summary>
+	/// A required input was not captured, so the universe is incomplete.
+	/// </summary>
 	UncapturedInput,
 }
 
@@ -178,7 +237,14 @@ public enum CaptureUnavailableReason
 /// </summary>
 public enum CaptureFailureReason
 {
+	/// <summary>
+	/// Discovering the project inputs failed unrecoverably.
+	/// </summary>
 	DiscoveryFailed,
+
+	/// <summary>
+	/// Reading one of the required input files failed unrecoverably.
+	/// </summary>
 	ReadFailed,
 }
 
@@ -187,17 +253,26 @@ public enum CaptureFailureReason
 /// </summary>
 public abstract record CaptureResult
 {
+	/// <summary>
+	/// Closes the hierarchy to the outcome records declared here.
+	/// </summary>
 	private CaptureResult()
 	{
 	}
 
-	/// <summary>A complete frozen universe was materialized.</summary>
+	/// <summary>
+	/// A complete frozen universe was materialized.
+	/// </summary>
 	public sealed record Captured(FrozenUniverseCapture Capture) : CaptureResult;
 
-	/// <summary>The universe is complete in principle but cannot be produced right now.</summary>
+	/// <summary>
+	/// The universe is complete in principle but cannot be produced right now.
+	/// </summary>
 	public sealed record Unavailable(CaptureUnavailableReason Reason, IReadOnlyList<string> MissingInputs) : CaptureResult;
 
-	/// <summary>The capture could not be produced because of an unrecoverable error.</summary>
+	/// <summary>
+	/// The capture could not be produced because of an unrecoverable error.
+	/// </summary>
 	public sealed record Failed(CaptureFailureReason Reason, string Detail) : CaptureResult;
 }
 
@@ -206,20 +281,29 @@ public abstract record CaptureResult
 /// </summary>
 public abstract record BuildResult
 {
+	/// <summary>
+	/// Closes the hierarchy to the outcome records declared here.
+	/// </summary>
 	private BuildResult()
 	{
 	}
 
-	/// <summary>A generation-owned snapshot was built from the capture with no further input reads.</summary>
+	/// <summary>
+	/// A generation-owned snapshot was built from the capture with no further input reads.
+	/// </summary>
 	public sealed record Ready(
 		CvoloProject Project,
 		ProjectSnapshot Snapshot,
 		string ResolvedClosureFingerprint,
 		string CaptureDigest) : BuildResult;
 
-	/// <summary>The capture is structurally valid but this build cannot serve it (for example a schema mismatch).</summary>
+	/// <summary>
+	/// The capture is structurally valid but this build cannot serve it (for example a schema mismatch).
+	/// </summary>
 	public sealed record Unavailable(string Reason) : BuildResult;
 
-	/// <summary>The build failed.</summary>
+	/// <summary>
+	/// The build failed.
+	/// </summary>
 	public sealed record Failed(string Reason, string CaptureDigest) : BuildResult;
 }

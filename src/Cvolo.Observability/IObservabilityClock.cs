@@ -11,14 +11,17 @@ public interface IObservabilityClock
 	/// Stable id of this clock domain, written into every event.
 	/// </summary>
 	string ClockId { get; }
+
 	/// <summary>
 	/// Monotonic ticks per second (Stopwatch frequency semantics).
 	/// </summary>
 	long Frequency { get; }
+
 	/// <summary>
 	/// Current monotonic timestamp.
 	/// </summary>
 	long Timestamp { get; }
+
 	/// <summary>
 	/// Current UTC ticks (readable time only; never used for durations).
 	/// </summary>

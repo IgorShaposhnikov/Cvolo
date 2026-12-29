@@ -41,13 +41,17 @@ internal static class AbiStorageVerifier
 			throw new InvalidOperationException($"LLVM type '{name}' has no complete ABI storage representation.");
 
 		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
+
 		try
 		{
 			var actualSize = targetData.ABISizeOfType(physicalType);
 			var actualAlignment = targetData.ABIAlignmentOfType(physicalType);
+
 			if (actualSize != checked((ulong)size) || actualAlignment != checked((uint)alignment))
 			{
-				throw new InvalidOperationException($"LLVM ABI storage disagrees with '{name}': expected size/alignment {size}/{alignment}, actual {actualSize}/{actualAlignment}.");
+				var failureMessage = $"LLVM ABI storage disagrees with '{name}': expected size/alignment {size}/{alignment}, actual {actualSize}/{actualAlignment}.";
+
+				throw new InvalidOperationException(failureMessage);
 			}
 		}
 		finally

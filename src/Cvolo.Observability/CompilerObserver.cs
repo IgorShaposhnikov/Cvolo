@@ -10,15 +10,49 @@ namespace Cvolo.Observability;
 /// </summary>
 public sealed class CompilerObserver : ICompilerObserver
 {
+	/// <summary>
+	/// Identity and lifecycle identifiers stamped into emitted events.
+	/// </summary>
 	private readonly ObservabilityIdentity _identity;
+
+	/// <summary>
+	/// Clock supplying wall and monotonic timestamps.
+	/// </summary>
 	private readonly IObservabilityClock _clock;
+
+	/// <summary>
+	/// Allocator for process-local event sequence numbers.
+	/// </summary>
 	private readonly SequenceAllocator _sequences;
+
+	/// <summary>
+	/// Bounded queue receiving stamped events.
+	/// </summary>
 	private readonly BoundedEventQueue _queue;
+
+	/// <summary>
+	/// Optional catalog used to validate emitted events.
+	/// </summary>
 	private readonly EventCatalog? _catalog;
 
+	/// <summary>
+	/// Current recording mode.
+	/// </summary>
 	private volatile ObservabilityMode _mode;
+
+	/// <summary>
+	/// Highest diagnostic detail accepted in the current mode.
+	/// </summary>
 	private volatile DiagnosticDetail _maxDetail;
+
+	/// <summary>
+	/// Atomic counter used to allocate operation identifiers.
+	/// </summary>
 	private long _operationCounter;
+
+	/// <summary>
+	/// Count of observer faults swallowed during emission.
+	/// </summary>
 	private long _internalFaults;
 
 	/// <summary>
@@ -67,6 +101,7 @@ public sealed class CompilerObserver : ICompilerObserver
 	{
 		get => _identity;
 	}
+
 	/// <summary>
 	/// Attached catalog, when validation counters are enabled (health metrics).
 	/// </summary>
@@ -74,6 +109,7 @@ public sealed class CompilerObserver : ICompilerObserver
 	{
 		get => _catalog;
 	}
+
 	/// <summary>
 	/// Current recording mode; mode switches affect subsequent emissions.
 	/// </summary>
@@ -81,6 +117,7 @@ public sealed class CompilerObserver : ICompilerObserver
 	{
 		get => _mode;
 	}
+
 	/// <summary>
 	/// Bounded queue shared by the observer, writer, and diagnostics.
 	/// </summary>
@@ -88,6 +125,7 @@ public sealed class CompilerObserver : ICompilerObserver
 	{
 		get => _queue;
 	}
+
 	/// <summary>
 	/// Observer self-faults swallowed during emission, exposed as a health metric.
 	/// </summary>
@@ -182,6 +220,7 @@ public sealed class CompilerObserver : ICompilerObserver
 		{
 			// Instrumentation must never break business logic.
 			Interlocked.Increment(ref _internalFaults);
+
 			return NoopOperationScope.Instance;
 		}
 	}

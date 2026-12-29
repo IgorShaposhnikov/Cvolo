@@ -6,11 +6,28 @@ using Cvolo.Projects;
 
 namespace Cvolo.Commands;
 
+/// <summary>
+/// Configures the <c>build</c> command that compiles Cvolo projects into native binaries or inspection dumps.
+/// </summary>
 internal sealed class BuildCommand : Command
 {
+	/// <summary>
+	/// Compiler driver that performs the native compilation after command preparation.
+	/// </summary>
 	private readonly ICompilerDriver _compilerDriver;
+
+	/// <summary>
+	/// Package restore service that ensures dependency artifacts are available before building.
+	/// </summary>
 	private readonly PackageBuildRestoreService _buildRestore;
-	public BuildCommand(ICompilerDriver compilerDriver, PackageBuildRestoreService buildRestore) : base("build", "Compiles Cvolo project files into target binaries.")
+
+	/// <summary>
+	/// Creates the build command and registers its argument, options, and action.
+	/// </summary>
+	public BuildCommand(
+		ICompilerDriver compilerDriver,
+		PackageBuildRestoreService buildRestore)
+		: base("build", "Compiles Cvolo project files into target binaries.")
 	{
 		_compilerDriver = compilerDriver;
 		_buildRestore = buildRestore;
@@ -61,7 +78,12 @@ internal sealed class BuildCommand : Command
 		Add(noRestoreOption);
 		Add(debugOption);
 
-		SetAction((ParseResult parseResult) =>
+		SetAction(ExecuteBuildCommand);
+
+		// <summary>
+		// Isolates the command action from option registration, prepares incremental state, and compiles the project.
+		// </summary>
+		int ExecuteBuildCommand(ParseResult parseResult)
 		{
 			var path = parseResult.GetValue(pathArg)!;
 			var llvmOnly = parseResult.GetValue(llvmOption);
@@ -85,9 +107,18 @@ internal sealed class BuildCommand : Command
 			var noRestoreVal = parseResult.GetValue(noRestoreOption);
 			var debugVal = parseResult.GetValue(debugOption);
 			var verifiedVal = false;
-			if (!DebugOptionResolver.TryResolve(debugVal, parseResult, optOption, optLevel, configurationVal, out var resolvedOptLevel, out var debugOptionError))
+
+			if (!DebugOptionResolver.TryResolve(
+				debugVal,
+				parseResult,
+				optOption,
+				optLevel,
+				configurationVal,
+				out var resolvedOptLevel,
+				out var debugOptionError))
 			{
 				DebugOptionResolver.Report(debugOptionError!);
+
 				return 1;
 			}
 
@@ -96,24 +127,57 @@ internal sealed class BuildCommand : Command
 			try
 			{
 				var restore = _buildRestore.RestoreIfRequired(path, noRestoreVal);
-				PrintRestoreSummary(restore, parseResult.GetValue(verboseOption));
+				var verboseVal = parseResult.GetValue(verboseOption);
+				PrintRestoreSummary(restore, verboseVal);
 
 				var incremental = TryPrepareIncrementalBuild(
-					path, isShared, llvmOnly, emitIrVal, emitLoweredVal, emitHirVal, emitMirVal, emitCfgVal, optLevel, noWarnVal,
-					legacyVisibilityVal, strictOptionVal, noTbaaVal, freestandingVal, targetOsVal, checkedFfiBoundsVal, configurationVal, debugVal, verifiedVal);
-				var buildPlan = incremental is { } prepared
-					? ProjectBuildPlan.Create(prepared.Graph, prepared.BuildKey, prepared.Configuration)
-					: null;
-				if (parseResult.GetValue(verboseOption) && buildPlan is not null)
-					PrintProjectBuildPlan(buildPlan);
+					path,
+					isShared,
+					llvmOnly,
+					emitIrVal,
+					emitLoweredVal,
+					emitHirVal,
+					emitMirVal,
+					emitCfgVal,
+					optLevel,
+					noWarnVal,
+					legacyVisibilityVal,
+					strictOptionVal,
+					noTbaaVal,
+					freestandingVal,
+					targetOsVal,
+					checkedFfiBoundsVal,
+					configurationVal,
+					debugVal,
+					verifiedVal);
+				ProjectBuildPlan? buildPlan = null;
 
-				if (incremental is { } cached && IncrementalBuildState.IsUpToDate(cached.Graph, cached.BuildKey, cached.OutputPath, cached.Configuration))
+				if (incremental is { } prepared)
 				{
-					Console.WriteLine($"Up-to-date -> {cached.OutputPath}");
-					return 0;
+					buildPlan = ProjectBuildPlan.Create(prepared.Graph, prepared.BuildKey, prepared.Configuration);
+				}
+
+				if (verboseVal && buildPlan is not null)
+				{
+					PrintProjectBuildPlan(buildPlan);
+				}
+
+				if (incremental is { } cached)
+				{
+					if (IncrementalBuildState.IsUpToDate(
+						cached.Graph,
+						cached.BuildKey,
+						cached.OutputPath,
+						cached.Configuration))
+					{
+						Console.WriteLine($"Up-to-date -> {cached.OutputPath}");
+
+						return 0;
+					}
 				}
 
 				var useProjectReferenceArtifacts = false;
+
 				if (incremental is { } graphBuild && buildPlan is not null)
 				{
 					var projectReferences = ProjectReferenceBuildPipeline.Prepare(
@@ -121,26 +185,66 @@ internal sealed class BuildCommand : Command
 						buildPlan,
 						graphBuild.BuildKey,
 						graphBuild.Configuration,
-						parseResult.GetValue(verboseOption));
+						verboseVal);
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
-					if (parseResult.GetValue(verboseOption) && projectReferences.UseArtifacts)
-						Console.WriteLine($"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n");
+
+					if (verboseVal && projectReferences.UseArtifacts)
+					{
+						var artifactsSummary = $"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n";
+						Console.WriteLine(artifactsSummary);
+					}
 				}
 
 				var managedInspection = emitHirVal || emitMirVal || emitCfgVal;
-				if (!managedInspection && LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, out var packageResult))
+				if (!managedInspection)
 				{
-					if (incremental is { } libraryBuild)
+					if (LibraryBuildPipeline.TryBuild(
+						path,
+						isShared,
+						llvmOnly,
+						emitIrVal,
+						emitLoweredVal,
+						verboseVal,
+						configurationVal,
+						out var packageResult))
 					{
-						IncrementalBuildState.Record(libraryBuild.Graph, libraryBuild.BuildKey, packageResult!.OutputPath, libraryBuild.Configuration);
-						ProjectBuildPlan.RecordSuccessful(libraryBuild.Graph, libraryBuild.BuildKey, libraryBuild.Configuration);
-					}
+						if (incremental is { } libraryBuild)
+						{
+							IncrementalBuildState.Record(libraryBuild.Graph, libraryBuild.BuildKey, packageResult!.OutputPath, libraryBuild.Configuration);
+							ProjectBuildPlan.RecordSuccessful(libraryBuild.Graph, libraryBuild.BuildKey, libraryBuild.Configuration);
+						}
 
-					Console.WriteLine($"{AnsiConsoleStyle.Success("Built")} {AnsiConsoleStyle.Value(packageResult!.PackageId)} {AnsiConsoleStyle.Value(packageResult.Version.ToString())} -> {AnsiConsoleStyle.Path(packageResult.OutputPath)}");
-					return 0;
+						var builtSummary = $"{AnsiConsoleStyle.Success("Built")} {AnsiConsoleStyle.Value(packageResult!.PackageId)} {AnsiConsoleStyle.Value(packageResult.Version.ToString())} -> {AnsiConsoleStyle.Path(packageResult.OutputPath)}";
+						Console.WriteLine(builtSummary);
+
+						return 0;
+					}
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly, isShared, emitIrVal, optLevel, emitLowered: emitLoweredVal, noWarn: noWarnVal, verbose: parseResult.GetValue(verboseOption), legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal, defaultAllocator: defaultAllocatorVal, panicHandler: panicHandlerVal);
+				var exitCode = _compilerDriver.Compile(
+					path,
+					llvmOnly,
+					isShared,
+					emitIrVal,
+					optLevel,
+					emitLowered: emitLoweredVal,
+					noWarn: noWarnVal,
+					verbose: verboseVal,
+					legacyVisibility: legacyVisibilityVal,
+					strictOption: strictOptionVal,
+					noTbaa: noTbaaVal,
+					targetOs: targetOsVal,
+					checkedFfiBounds: checkedFfiBoundsVal,
+					configuration: configurationVal,
+					useProjectReferencePackages: useProjectReferenceArtifacts,
+					freestanding: freestandingVal,
+					debug: debugVal,
+					requireVerifiedModule: verifiedVal,
+					emitHir: emitHirVal,
+					emitMir: emitMirVal,
+					emitCfg: emitCfgVal,
+					defaultAllocator: defaultAllocatorVal,
+					panicHandler: panicHandlerVal);
 				if (exitCode == 0 && incremental is { } compiledBuild)
 				{
 					IncrementalBuildState.Record(compiledBuild.Graph, compiledBuild.BuildKey, compiledBuild.OutputPath, compiledBuild.Configuration);
@@ -152,27 +256,40 @@ internal sealed class BuildCommand : Command
 			catch (PackageException ex)
 			{
 				Console.Error.WriteLine($"error {ex.Code}: {FormatPackageExceptionMessage(ex)}");
+
 				if (!string.IsNullOrWhiteSpace(ex.Detail))
+				{
 					Console.Error.WriteLine(ex.Detail);
+				}
+
 				return 1;
 			}
 			catch (Exception ex)
 			{
 				Console.Error.WriteLine($"error: {DescribeException(ex)}");
+
 				return 1;
 			}
-		});
+		}
 	}
 
+	/// <summary>
+	/// Removes a leading diagnostic code prefix from a package exception message so CLI errors do not repeat it.
+	/// </summary>
 	private static string FormatPackageExceptionMessage(PackageException ex)
 	{
 		var prefix = ex.Code + ": ";
+
 		return ex.Message.StartsWith(prefix, StringComparison.Ordinal) ? ex.Message[prefix.Length..] : ex.Message;
 	}
 
+	/// <summary>
+	/// Flattens an exception and its inner exception chain into a single diagnostic line.
+	/// </summary>
 	private static string DescribeException(Exception exception)
 	{
 		var message = new System.Text.StringBuilder(exception.Message);
+
 		for (var inner = exception.InnerException; inner is not null; inner = inner.InnerException)
 		{
 			message.Append(" -> ").Append(inner.Message);
@@ -181,21 +298,29 @@ internal sealed class BuildCommand : Command
 		return message.ToString();
 	}
 
+	/// <summary>
+	/// Prints the project graph nodes and their incremental build status for verbose builds.
+	/// </summary>
 	private static void PrintProjectBuildPlan(ProjectBuildPlan plan)
 	{
 		Console.WriteLine(AnsiConsoleStyle.Header("Project graph:"));
+
 		foreach (var node in plan.Nodes)
 		{
 			var name = Path.GetFileNameWithoutExtension(node.Project.ProjectPath);
 			var status = node.RequiresBuild
 				? node.InputsChanged ? "dirty inputs" : "dirty dependency"
 				: "up-to-date";
-			Console.WriteLine($"  -> {AnsiConsoleStyle.Value(name)}: {AnsiConsoleStyle.Muted(status)}");
+			var nodeSummary = $"  -> {AnsiConsoleStyle.Value(name)}: {AnsiConsoleStyle.Muted(status)}";
+			Console.WriteLine(nodeSummary);
 		}
 
 		Console.WriteLine();
 	}
 
+	/// <summary>
+	/// Reports restored package counts or a silent up-to-date restore depending on verbosity.
+	/// </summary>
 	private static void PrintRestoreSummary(RestoreResult? restore, bool verbose)
 	{
 		if (restore is null)
@@ -203,7 +328,9 @@ internal sealed class BuildCommand : Command
 
 		if (restore.LockFileUpdated || restore.InstalledPackages > 0)
 		{
-			Console.WriteLine($"{AnsiConsoleStyle.Header("Restored packages:")} {AnsiConsoleStyle.Value(restore.InstalledPackages.ToString())} installed, {AnsiConsoleStyle.Value(restore.CachedPackages.ToString())} cached.");
+			var restoreSummary = $"{AnsiConsoleStyle.Header("Restored packages:")} {AnsiConsoleStyle.Value(restore.InstalledPackages.ToString())} installed, {AnsiConsoleStyle.Value(restore.CachedPackages.ToString())} cached.";
+			Console.WriteLine(restoreSummary);
+
 			return;
 		}
 
@@ -213,6 +340,9 @@ internal sealed class BuildCommand : Command
 		}
 	}
 
+	/// <summary>
+	/// Builds the incremental cache key and output path when the current options can reuse cached artifacts.
+	/// </summary>
 	private static IncrementalBuild? TryPrepareIncrementalBuild(
 		string path,
 		bool forceShared,
@@ -236,10 +366,22 @@ internal sealed class BuildCommand : Command
 	{
 		// Output-only modes intentionally bypass the build cache. They are commonly used
 		// for diagnostics or tooling and have no stable binary artifact to reuse.
-		if (forceShared || llvmOnly || emitIr || emitLowered || emitHir || emitMir || emitCfg)
+		if (IsOutputOnlyMode(
+			forceShared,
+			llvmOnly,
+			emitIr,
+			emitLowered,
+			emitHir,
+			emitMir,
+			emitCfg))
+		{
+			return null;
+		}
+
+		if (!ProjectBuildGraph.TryLoad(path, out var graph))
 			return null;
 
-		if (!ProjectBuildGraph.TryLoad(path, out var graph) || graph is null)
+		if (graph is null)
 			return null;
 
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
@@ -247,7 +389,8 @@ internal sealed class BuildCommand : Command
 		if (outputPath is null)
 			return null;
 
-		var buildKey = string.Join("|",
+		var buildKey = string.Join(
+			"|",
 			"build-v2",
 			$"configuration={configuration}",
 			$"opt={optLevel}",
@@ -260,16 +403,64 @@ internal sealed class BuildCommand : Command
 			$"checkedFfiBounds={checkedFfiBounds}",
 			$"debug={debug}",
 			$"verified={requireVerifiedModule}");
+
 		return new IncrementalBuild(graph, buildKey, outputPath, configuration);
 	}
 
+	/// <summary>
+	/// Checks whether the requested options select an output-only mode that has no reusable binary artifact.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when an output-only mode is selected; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsOutputOnlyMode(
+		bool forceShared,
+		bool llvmOnly,
+		bool emitIr,
+		bool emitLowered,
+		bool emitHir,
+		bool emitMir,
+		bool emitCfg)
+	{
+		if (forceShared)
+			return true;
+
+		if (llvmOnly)
+			return true;
+
+		if (emitIr)
+			return true;
+
+		if (emitLowered)
+			return true;
+
+		if (emitHir)
+			return true;
+
+		if (emitMir)
+			return true;
+
+		if (emitCfg)
+			return true;
+
+		return false;
+	}
+
+	/// <summary>
+	/// Resolves the expected output path for a library or native project before checking the build cache.
+	/// </summary>
 	private static string? ResolveOutputPath(string path, string configuration)
 	{
 		try
 		{
 			var manifest = ProjectManifest.Load(path);
 			if (manifest.IsLibrary)
-				return LibraryBuildPipeline.GetOutputPath(manifest, configuration, TargetTriple.HostTriple());
+			{
+				return LibraryBuildPipeline.GetOutputPath(
+					manifest,
+					configuration,
+					TargetTriple.HostTriple());
+			}
 		}
 		catch (PackageException ex) when (ex.Code is PackageDiagnosticIds.MissingPackageId or PackageDiagnosticIds.MissingVersion)
 		{
@@ -281,8 +472,16 @@ internal sealed class BuildCommand : Command
 		}
 
 		var project = CompilationProject.Load(path);
-		return BuildOutputLayout.GetNativeOutputPath(project.ProjectDirectory, project.OutputName, project.IsShared, configuration);
+
+		return BuildOutputLayout.GetNativeOutputPath(
+			project.ProjectDirectory,
+			project.OutputName,
+			project.IsShared,
+			configuration);
 	}
 
+	/// <summary>
+	/// Describes a prepared incremental build cache entry and the key used to validate it.
+	/// </summary>
 	private sealed record IncrementalBuild(ProjectBuildGraph Graph, string BuildKey, string OutputPath, string Configuration);
 }
