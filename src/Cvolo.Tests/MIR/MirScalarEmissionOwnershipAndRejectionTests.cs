@@ -23,7 +23,7 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("replacement-mutation", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
-		var graph = executable.GetVerifiedModule().Plan.Bodies.First(body => body.WholeLiveReplacements.Keys.Any(operation => operation is MirBeginReplacement)).Graph;
+		var graph = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken).Plan.Bodies.First(body => body.WholeLiveReplacements.Keys.Any(operation => operation is MirBeginReplacement)).Graph;
 		var block = graph.Blocks.First(block => block.Instructions.Any(instruction => instruction is MirBeginReplacement));
 		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
 		var index = block.Instructions.IndexOf(begin);
@@ -114,7 +114,7 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 		using var generator = new CodeGenerator("verified-rejection", new TargetLayout());
 		var (executable, _) = Prepare(fixture, generator);
 		var original = generator.Module.PrintToString();
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -131,7 +131,7 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-i686-allocation", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(4, module.Target.PointerBytes);
 		Assert.Equal(2, module.Boundaries.Runtime.Count);
@@ -141,7 +141,7 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.UInt, Assert.Single(allocator.Parameters).SemanticType);
 		Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("@malloc(i32", ir);
 		Assert.DoesNotContain("@malloc(i64", ir);
 		Assert.Contains("@free(", ir);
@@ -217,18 +217,18 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-policy", new TargetLayout(), checkedFfiBounds: true);
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 
-		var checkedModule = executable.GetVerifiedModule(checkedFfiBounds: true);
+		var checkedModule = executable.GetVerifiedModule(checkedFfiBounds: true, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Empty(checkedModule.CheckedFfiEntries);
 		using var uncheckedGenerator = new CodeGenerator("verified-unchecked-policy", new TargetLayout());
 		var uncheckedOriginal = uncheckedGenerator.Module.PrintToString();
-		Assert.Throws<InvalidOperationException>(() => uncheckedGenerator.Emit(checkedModule, file));
+		Assert.Throws<InvalidOperationException>(() => uncheckedGenerator.Emit(checkedModule, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(uncheckedOriginal, uncheckedGenerator.Module.PrintToString());
-		Assert.Contains("mir_prologue", generator.Emit(checkedModule, file));
+		Assert.Contains("mir_prologue", generator.Emit(checkedModule, file, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -242,12 +242,12 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-exports", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedNativeExports.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(2, module.Boundaries.Exports.Count);
 		Assert.All(module.Boundaries.Exports.Values, body => Assert.NotNull(body.Graph.NativeExport));
 		var link = VerifiedLinkPlan.Create(module, [], []);
 		Assert.Empty(link.GetVerifiedBitcodePaths());
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("@verified_add", ir);
 		Assert.Contains("@verified_check", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -273,12 +273,12 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-foreign-stale", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var global = executable.Context.GlobalVariables.First(entry => entry.Symbol.IsForeign).Symbol;
 		global.LibraryName = "different";
 
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -297,10 +297,10 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-package-publication", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
 			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
-		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name.EndsWith("Pair", StringComparison.Ordinal));
 		var callables = new Dictionary<string, Cvolo.Analysis.Symbols.FunctionSymbol> { ["Advance"] = declaration };
 		var defaults = new Dictionary<string, (Cvolo.Analysis.Symbols.FunctionSymbol Declaration, int Index)> { ["value"] = (declaration, 1) };
 		var structures = ImmutableDictionary<string, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>.Empty.Add("Pair", structure);
@@ -358,14 +358,14 @@ public sealed class MirScalarEmissionOwnershipAndRejectionTests : MirScalarEmiss
 	{
 		using var generator = new CodeGenerator("verified-reserved-runtime", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var reserved = module.PhysicalContracts.ReservedRuntimeAbi;
 
 		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi, reserved);
 		Assert.Equal(5, reserved.Count);
 		Assert.All(reserved.Values, plan => Assert.Same(module.Target, Assert.IsType<Cvolo.Analysis.ABI.AbiSignaturePlan>(plan).Target));
 		Assert.Empty(module.Boundaries.Runtime);
-		Assert.DoesNotContain("@malloc(", generator.Emit(module, file));
+		Assert.DoesNotContain("@malloc(", generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 }

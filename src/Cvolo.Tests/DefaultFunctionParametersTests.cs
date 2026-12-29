@@ -232,12 +232,12 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		option.IsCanonicalOption = true;
 		var analyzer = new DefaultabilityAnalyzer();
 
-		var delegatePlan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var delegatePlan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(delegatePlan.IsEligible);
 		Assert.Equal(DefaultabilityState.Ineligible, delegatePlan.State);
 		Assert.Contains("non-null", delegatePlan.Reason!, StringComparison.OrdinalIgnoreCase);
 
-		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(optionPlan.IsEligible);
 	}
 
@@ -276,7 +276,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Equal(3, effective.TotalOrdinaryArity);
 		Assert.Equal([GenericArgumentOrigin.Explicit], effective.GenericArgumentOrigins);
 		Assert.Equal(2, effective.Defaults.Count);
-		Assert.Equal(["2", "0"], effective.Defaults.Select(item => item.Value?.Value).ToArray());
+		Assert.Equal(["2", "0"], effective.Defaults.Select(item => item.Value?.Value ?? string.Empty).ToArray());
 		Assert.All(effective.Defaults, item => Assert.StartsWith("Read#", item.DeclarationOrigin, StringComparison.Ordinal));
 		Assert.Equal("policy-r1", effective.PolicyRevision);
 		Assert.All(effective.DeclarationUnit.Members, member => Assert.NotNull(member));

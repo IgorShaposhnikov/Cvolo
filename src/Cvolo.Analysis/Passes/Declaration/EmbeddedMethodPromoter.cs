@@ -111,12 +111,15 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 
 				foreach (var method in candidateMethods)
 				{
+					if (method.Body is not { } methodBody)
+						continue;
+
 					// Resolve the embedded method's explicit parameter types against
 					// its declaring unit's context (namespace-sensitive types).
 					var mutatesReceiver = method.Receiver == ReceiverContract.Refvar;
 					if (!mutatesReceiver && method.Receiver != ReceiverContract.Ref)
 					{
-						mutatesReceiver = MutatesStructure(method.Body, baseStruct);
+						mutatesReceiver = MutatesStructure(methodBody, baseStruct);
 					}
 
 					var parameters = new List<ParameterSymbol>
@@ -182,7 +185,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 
 					context.SymbolUnits[overloadedName] = outerUnit;
 
-					var copiedBody = new GenericSyntaxCloner().RewriteBlock(method.Body);
+					var copiedBody = new GenericSyntaxCloner().RewriteBlock(methodBody);
 					var copiedDeclaration = new FunctionDeclarationSyntax(
 						method.Span,
 						method.ReturnType,

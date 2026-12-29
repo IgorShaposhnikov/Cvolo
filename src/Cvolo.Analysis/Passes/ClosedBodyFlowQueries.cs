@@ -108,10 +108,13 @@ internal static class ClosedBodyFlowQueries
 	/// </summary>
 	private static BodyPlan? CapturePlan(BindingContext context, FunctionDeclarationSyntax function)
 	{
+		if (function.Body is not { } functionBody)
+			return null;
+
 		var names = new HashSet<string>(StringComparer.Ordinal);
 		var calls = new List<BodyFlowQueries.CallKey>();
 		var resolvedTypes = new Dictionary<string, TypeFact>(StringComparer.Ordinal);
-		var body = Capture(context, function.Body, names, calls, resolvedTypes);
+		var body = Capture(context, functionBody, names, calls, resolvedTypes);
 		if (body is null)
 			return null;
 

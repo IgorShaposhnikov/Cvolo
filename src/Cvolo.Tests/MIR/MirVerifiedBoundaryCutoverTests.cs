@@ -105,7 +105,7 @@ public sealed class MirVerifiedBoundaryCutoverTests
 		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit",
 			BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
@@ -118,7 +118,7 @@ public sealed class MirVerifiedBoundaryCutoverTests
 	{
 		using var generator = new CodeGenerator("verified-frozen-facts", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var plan = module.Plan;
 		var boundaries = module.Boundaries;
 		var physical = module.PhysicalContracts;
@@ -145,8 +145,8 @@ public sealed class MirVerifiedBoundaryCutoverTests
 		Assert.Equal(binaries, executable.Context.Facts.BinaryExpressions);
 		executable.Context.CompileTimeOnlyBuiltinTypes.Add("__unrelated_builtin_policy__");
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		var ir = generator.Emit(module, file);
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir, StringComparison.Ordinal);
 		Assert.Same(plan, module.Plan);
 		Assert.Same(boundaries, module.Boundaries);
@@ -162,14 +162,14 @@ public sealed class MirVerifiedBoundaryCutoverTests
 	{
 		using var generator = new CodeGenerator("verified-generated-proof", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotEmpty(module.Plan.Bodies);
 		Assert.All(module.Plan.Bodies, body => Assert.NotNull(body.EffectRevision));
-		Assert.Contains("mir_prologue", generator.Emit(module, file), StringComparison.Ordinal);
+		Assert.Contains("mir_prologue", generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken), StringComparison.Ordinal);
 
 		using var invalidGenerator = new CodeGenerator("verified-generated-invalid", new TargetLayout());
 		var (invalid, _) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", invalidGenerator);
-		Assert.Throws<InvalidOperationException>(() => invalid.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => invalid.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	[Fact]
@@ -177,13 +177,13 @@ public sealed class MirVerifiedBoundaryCutoverTests
 	{
 		using var generator = new CodeGenerator("verified-consumption-guards", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 
 		using var wrongPolicy = new CodeGenerator("wrong-policy", new TargetLayout(), checkedFfiBounds: true);
-		Assert.Throws<InvalidOperationException>(() => wrongPolicy.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => wrongPolicy.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		using var wrongDemand = new CodeGenerator("wrong-demand", new TargetLayout(), definedGlobalNames: new HashSet<string>(StringComparer.Ordinal));
-		Assert.Throws<InvalidOperationException>(() => wrongDemand.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => wrongDemand.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 
 		using var cancelled = new CancellationTokenSource();
 		cancelled.Cancel();
@@ -200,13 +200,13 @@ public sealed class MirVerifiedBoundaryCutoverTests
 				: "x86_64-pc-windows-msvc";
 			native.Target = wrongTriple;
 			var wrongTargetText = native.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 			Assert.Equal(wrongTargetText, native.PrintToString());
 
 			native.Target = triple;
 			native.DataLayout = dataLayout + "-i24:32";
 			var wrongLayoutText = native.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 			Assert.Equal(wrongLayoutText, native.PrintToString());
 		}
 		finally
@@ -217,13 +217,13 @@ public sealed class MirVerifiedBoundaryCutoverTests
 
 		using var delegateGenerator = new CodeGenerator("verified-abi-revision", new TargetLayout());
 		var (delegateExecutable, delegateFile) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", delegateGenerator);
-		var delegateModule = delegateExecutable.GetVerifiedModule();
+		var delegateModule = delegateExecutable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var delegateOriginal = delegateGenerator.Module.PrintToString();
 		var callable = delegateModule.Plan.Types.Values.OfType<Cvolo.Analysis.Symbols.Structs.DelegateTypeSymbol>()
 			.First(type => !type.IsNative && type.Parameters.Count > 0);
 		callable.CompleteSignature(callable.ReturnType == Cvolo.Analysis.Symbols.Base.TypeSymbol.Int
 			? Cvolo.Analysis.Symbols.Base.TypeSymbol.UInt : Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, callable.Parameters);
-		Assert.Throws<InvalidOperationException>(() => delegateGenerator.Emit(delegateModule, delegateFile));
+		Assert.Throws<InvalidOperationException>(() => delegateGenerator.Emit(delegateModule, delegateFile, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(delegateOriginal, delegateGenerator.Module.PrintToString());
 	}
 
@@ -238,8 +238,8 @@ public sealed class MirVerifiedBoundaryCutoverTests
 			using var generator = new CodeGenerator("missing-proof", new TargetLayout());
 			var (executable, _) = Prepare(fixture, generator);
 			var original = generator.Module.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 			Assert.Equal(original, generator.Module.PrintToString());
 		}
 	}
@@ -288,7 +288,7 @@ public sealed class MirVerifiedBoundaryCutoverTests
 		var (executable, _) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit",
 			BindingFlags.Instance | BindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));

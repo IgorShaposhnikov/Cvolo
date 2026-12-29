@@ -430,7 +430,9 @@ internal sealed class GenericFunctionInstantiator(
 		// The signature is complete and committed, but no body fact is claimed yet.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
-		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
+		var instBody = templateDecl.Body is { } templateBody
+			? new GenericSyntaxCloner().RewriteBlock(templateBody)
+			: null;
 		var instDecl = new FunctionDeclarationSyntax(
 			templateDecl.Span,
 			returnType.Name,
@@ -787,7 +789,9 @@ internal sealed class GenericFunctionInstantiator(
 		}
 
 		candidates.Add(symbol);
-		var body = new GenericSyntaxCloner().RewriteBlock(method.Body);
+		var body = method.Body is { } methodBody
+			? new GenericSyntaxCloner().RewriteBlock(methodBody)
+			: null;
 		var declaration = new FunctionDeclarationSyntax(
 			method.Span,
 			symbol.ReturnType.Name,
@@ -1151,7 +1155,9 @@ internal sealed class GenericFunctionInstantiator(
 		// Signature publication is separate from body validation and verification.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
-		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
+		var instBody = templateDecl.Body is { } templateBody
+			? new GenericSyntaxCloner().RewriteBlock(templateBody)
+			: null;
 		var instDecl = new FunctionDeclarationSyntax(
 			templateDecl.Span,
 			returnType.Name,

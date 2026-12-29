@@ -139,7 +139,7 @@ public sealed class NamespaceAliasesTests : CompilerTestBase
 		Assert.NotNull(reread);
 
 		var units = new List<CompilationUnitSyntax>();
-		foreach (var rehydrated in reread!.CreateCompilationUnits("OpenGL", "1.0.0"))
+		foreach (var rehydrated in reread!.CreateCompilationUnits("OpenGL", "1.0.0", cancellation: TestContext.Current.CancellationToken))
 		{
 			binder.Context.FileContexts[rehydrated] = rehydrated.Context;
 			units.Add(rehydrated);

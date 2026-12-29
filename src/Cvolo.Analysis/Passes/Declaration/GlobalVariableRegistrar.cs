@@ -42,7 +42,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			return;
 		}
 
-		var type = context.ResolveType(globalDeclaration.Type);
+		var type = context.ResolveType(globalDeclaration.Type ?? string.Empty);
 		if (type is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -243,7 +243,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		// A typed global default must pass the same formation rules as a local
 		// one — void/ref/raw-pointer/ineligible aggregates are rejected here so that
 		// 'global void* p = default(void*)' cannot slip past the LLVM constant-null lowering.
-		var defaultType = context.ResolveType(globalDefault.TypeName);
+		var defaultType = context.ResolveType(globalDefault.TypeName ?? string.Empty);
 		if (defaultType is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];

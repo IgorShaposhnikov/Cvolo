@@ -89,7 +89,7 @@ namespace Sample
 		// A callable and its body block describe the same brace pair, so both would begin right after
 		// the callable's opening brace; they must collapse into one region instead of two.
 		Assert.Equal(folds.Count, folds.Select(fold => fold.Range).Distinct().Count());
-		Assert.Single(folds.Where(fold => fold.Range.Start == bodyOpen + 1));
+		Assert.Single(folds, fold => fold.Range.Start == bodyOpen + 1);
 	}
 
 	[Fact]
@@ -123,8 +123,8 @@ namespace Sample
 		var (_, document) = Open(("Main.cvl", Source));
 
 		var folds = document.GetFoldingRanges();
-		var fold = Assert.Single(folds.Where(candidate => candidate.Kind == ToolingFoldingKind.Comment
-			&& document.Text.GetText(candidate.Range).Contains("Block comment line one.", StringComparison.Ordinal)));
+		var fold = Assert.Single(folds, candidate => candidate.Kind == ToolingFoldingKind.Comment
+			&& document.Text.GetText(candidate.Range).Contains("Block comment line one.", StringComparison.Ordinal));
 
 		Assert.Contains("Block comment line two.", document.Text.GetText(fold.Range), StringComparison.Ordinal);
 	}
@@ -135,8 +135,8 @@ namespace Sample
 		var (_, document) = Open(("Main.cvl", Source));
 
 		var folds = document.GetFoldingRanges();
-		var fold = Assert.Single(folds.Where(candidate => candidate.Kind == ToolingFoldingKind.Comment
-			&& document.Text.GetText(candidate.Range).Contains("A plain source comment", StringComparison.Ordinal)));
+		var fold = Assert.Single(folds, candidate => candidate.Kind == ToolingFoldingKind.Comment
+			&& document.Text.GetText(candidate.Range).Contains("A plain source comment", StringComparison.Ordinal));
 
 		Assert.Contains("spanning two lines.", document.Text.GetText(fold.Range), StringComparison.Ordinal);
 	}

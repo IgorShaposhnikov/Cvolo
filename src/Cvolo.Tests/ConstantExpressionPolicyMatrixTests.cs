@@ -96,7 +96,7 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 			new IntegerLiteralExpressionSyntax(default, 2147483647),
 			"+",
 			new IntegerLiteralExpressionSyntax(default, 1));
-		var result = ConstantExpressionEvaluator.Evaluate(sum, new BindingContext(), IntegerConstantPolicy.DefaultArgument);
+		var result = ConstantExpressionEvaluator.Evaluate(sum, new BindingContext(), IntegerConstantPolicy.DefaultArgument, cancellation: TestContext.Current.CancellationToken);
 		var integer = Assert.IsType<IntegerConstant>(result.Value);
 		Assert.Equal(TypeSymbol.Int.Identity, integer.Type.Identity);
 		Assert.Equal(new BigInteger(-2147483648), integer.Value);
@@ -116,7 +116,7 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 			"+",
 			new IntegerLiteralExpressionSyntax(default, 100));
 		var parameter = new ParameterSyntax(default, "byte", "value", defaultValue: sum);
-		var bound = DefaultArgumentBinder.Bind(parameter, TypeSymbol.Byte, context);
+		var bound = DefaultArgumentBinder.Bind(parameter, TypeSymbol.Byte, context, cancellation: TestContext.Current.CancellationToken);
 		Assert.NotNull(bound);
 		Assert.Equal("44", bound.Value);
 		Assert.Equal("byte", bound.TypeName);
@@ -145,19 +145,19 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 			IntegerConstantPolicy.GlobalInitializer
 		})
 		{
-			var wrapped = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, policy).Value);
+			var wrapped = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, policy, cancellation: TestContext.Current.CancellationToken).Value);
 			Assert.Equal(TypeSymbol.Int.Identity, wrapped.Type.Identity);
 			Assert.Equal(new BigInteger(int.MinValue), wrapped.Value);
 			Assert.Equal(32, wrapped.Width);
 		}
 
-		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent).Value);
+		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(TypeSymbol.Long.Identity, extent.Type.Identity);
 		Assert.Equal(new BigInteger(2147483648L), extent.Value);
 		Assert.Equal(64, extent.Width);
 
 		Assert.IsType<ConstantUnsupported>(
-			ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.EnumInitializer).Value);
+			ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.EnumInitializer, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 
 		var comparison = new BinaryExpressionSyntax(
@@ -166,16 +166,16 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 			"<",
 			new IntegerLiteralExpressionSyntax(default, 3));
 		var globalComparison = Assert.IsType<BooleanConstant>(
-			ConstantExpressionEvaluator.Evaluate(comparison, context, IntegerConstantPolicy.GlobalInitializer).Value);
+			ConstantExpressionEvaluator.Evaluate(comparison, context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.True(globalComparison.Value);
 		Assert.IsType<ConstantUnsupported>(
-			ConstantExpressionEvaluator.Evaluate(comparison, context, IntegerConstantPolicy.DefaultArgument).Value);
+			ConstantExpressionEvaluator.Evaluate(comparison, context, IntegerConstantPolicy.DefaultArgument, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var booleanLiteral = new BooleanLiteralExpressionSyntax(default, true);
 		Assert.True(Assert.IsType<BooleanConstant>(
-			ConstantExpressionEvaluator.Evaluate(booleanLiteral, context, IntegerConstantPolicy.GlobalInitializer).Value).Value);
+			ConstantExpressionEvaluator.Evaluate(booleanLiteral, context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken).Value).Value);
 		Assert.IsType<ConstantUnsupported>(
-			ConstantExpressionEvaluator.Evaluate(booleanLiteral, context, IntegerConstantPolicy.DefaultArgument).Value);
+			ConstantExpressionEvaluator.Evaluate(booleanLiteral, context, IntegerConstantPolicy.DefaultArgument, cancellation: TestContext.Current.CancellationToken).Value);
 
 		BigInteger? Lookup(string name)
 		{
@@ -188,15 +188,15 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 			"|",
 			new IntegerLiteralExpressionSyntax(default, 4));
 		Assert.Equal(6L, (long)Assert.IsType<IntegerConstant>(
-			ConstantExpressionEvaluator.EvaluateEnumInitializer(bitwise, TypeSymbol.Byte, Lookup).Value).Value);
+			ConstantExpressionEvaluator.EvaluateEnumInitializer(bitwise, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value).Value);
 		Assert.IsType<ConstantUnsupported>(
-			ConstantExpressionEvaluator.EvaluateEnumInitializer(sum, TypeSymbol.Byte, Lookup).Value);
+			ConstantExpressionEvaluator.EvaluateEnumInitializer(sum, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var floatingLiteral = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
 		Assert.IsType<ConstantUnsupported>(
-			ConstantExpressionEvaluator.Evaluate(floatingLiteral, context, IntegerConstantPolicy.DefaultArgument).Value);
+			ConstantExpressionEvaluator.Evaluate(floatingLiteral, context, IntegerConstantPolicy.DefaultArgument, cancellation: TestContext.Current.CancellationToken).Value);
 		var probeFloating = Assert.IsType<FloatingConstant>(
-			ConstantExpressionEvaluator.Evaluate(floatingLiteral, context, IntegerConstantPolicy.NumericProbe).Value);
+			ConstantExpressionEvaluator.Evaluate(floatingLiteral, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(16777216d, probeFloating.Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 	}
@@ -213,11 +213,11 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 		option.IsCanonicalOption = true;
 		var analyzer = new DefaultabilityAnalyzer();
 
-		var delegatePlan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var delegatePlan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(delegatePlan.IsEligible);
 		Assert.Equal(DefaultabilityState.Ineligible, delegatePlan.State);
 
-		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(optionPlan.IsEligible);
 	}
 
@@ -234,16 +234,16 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 		first.StructTypes[recursive.Name] = recursive;
 		var expression = new SizeofExpressionSyntax(default, recursive.Name);
 
-		var invalid = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe);
+		var invalid = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantInvalid>(invalid.Value);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.StructTypes[recursive.Name] = new StructTypeSymbol(recursive.Name, [new StructFieldSymbol("Value", TypeSymbol.Int)]);
 		var repaired = Assert.IsType<IntegerConstant>(
-			ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe).Value);
+			ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(4L, (long)repaired.Value);
 		Assert.IsType<ConstantInvalid>(
-			ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe).Value);
+			ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		GC.KeepAlive(first);
 	}
 
@@ -265,7 +265,7 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 		Assert.Throws<OperationCanceledException>(() =>
 			ConstantExpressionEvaluator.Evaluate(expression, new BindingContext(), IntegerConstantPolicy.NumericProbe, cancellation.Token));
 
-		var retry = ConstantExpressionEvaluator.Evaluate(expression, new BindingContext(), IntegerConstantPolicy.NumericProbe);
+		var retry = ConstantExpressionEvaluator.Evaluate(expression, new BindingContext(), IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(7), Assert.IsType<IntegerConstant>(retry.Value).Value);
 	}
 }

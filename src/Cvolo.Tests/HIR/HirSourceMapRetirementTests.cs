@@ -73,8 +73,7 @@ public sealed class HirSourceMapRetirementTests
 			.Select(property => property.Name)
 			.ToArray();
 		Assert.Empty(remaining);
-		Assert.Empty(typeof(BindingContext).GetFields(AllInstance)
-			.Where(field => field.Name.StartsWith("Resolved", StringComparison.Ordinal)));
+		Assert.DoesNotContain(typeof(BindingContext).GetFields(AllInstance), field => field.Name.StartsWith("Resolved", StringComparison.Ordinal));
 		Assert.NotEmpty(HirResolvedMapLedger.Entries);
 		Assert.All(HirResolvedMapLedger.Entries, entry => Assert.True(HirResolvedMapLedger.IsOwnershipMapRetirementGated(entry) || !HirResolvedMapLedger.OwnershipMapNames.Contains(entry.Name)));
 	}

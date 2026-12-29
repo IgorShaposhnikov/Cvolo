@@ -63,22 +63,22 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var maximum = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
 		var one = new IntegerConstant(TypeSymbol.ULong, BigInteger.One, 64);
 
-		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
-		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, TestContext.Current.CancellationToken).Value).Value);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Hits);
-		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, one, context, default).Value).Value);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, one, context, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(2L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
 
 		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
-		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, next, default).Value).Value);
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, next, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Reuses);
 
 		var literal = new IntegerLiteralExpressionSyntax(default, 1);
 		var sum = new BinaryExpressionSyntax(default, literal, "+", literal);
 		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
 		var operand = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
-		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
 
 		context.FactsWriter.BinaryExpressions.Add(sum, binding);
@@ -87,8 +87,8 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		Assert.Throws<OperationCanceledException>(() => ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, cancellation.Token));
 		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
 
-		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
-		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, TestContext.Current.CancellationToken).Value).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Hits);
 		GC.KeepAlive(context);
@@ -108,8 +108,8 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var runtime = new IdentifierExpressionSyntax(default, "runtime");
 		var expression = new BinaryExpressionSyntax(default, division, "+", runtime);
 
-		var bound = ConstantExpressionEvaluator.BindConstant(expression, context, IntegerConstantPolicy.NumericProbe);
-		var result = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		var bound = ConstantExpressionEvaluator.BindConstant(expression, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
+		var result = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, result.DiagnosticId);
 	}
 
@@ -145,7 +145,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var inner = new BinaryExpressionSyntax(default, one, op, zero);
 		var outer = new BinaryExpressionSyntax(default, inner, "+", one);
 
-		var result = ConstantExpressionEvaluator.Evaluate(outer, null, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(outer, null, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		var invalid = Assert.IsType<ConstantInvalid>(result.Value);
 		Assert.Equal(diagnostic, invalid.DiagnosticId);
 	}
@@ -226,7 +226,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var count = new IntegerLiteralExpressionSyntax(default, 1UL);
 		var expression = new BinaryExpressionSyntax(default, left, operation, count);
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.EdgeOperand);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.EdgeOperand, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(expected), Assert.IsType<IntegerConstant>(result.Value).Value);
 	}
 
@@ -246,7 +246,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var oneUnsigned = new IntegerLiteralExpressionSyntax(default, 1, "uint");
 		var less = new BinaryExpressionSyntax(default, signedFive, "<", oneUnsigned);
 		Assert.True(Assert.IsType<BooleanConstant>(
-			ConstantExpressionEvaluator.Evaluate(less, context, IntegerConstantPolicy.GlobalInitializer).Value).Value);
+			ConstantExpressionEvaluator.Evaluate(less, context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken).Value).Value);
 
 		var largeUnsigned = new IntegerLiteralExpressionSyntax(default, 4000000000UL, "uint");
 		var nativeNegativeOne = new UnaryExpressionSyntax(default, "-",
@@ -254,7 +254,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var greater = new BinaryExpressionSyntax(default, largeUnsigned, ">", nativeNegativeOne);
 		var expected = pointerBytes == 8;
 		Assert.Equal(expected, Assert.IsType<BooleanConstant>(
-			ConstantExpressionEvaluator.Evaluate(greater, context, IntegerConstantPolicy.GlobalInitializer).Value).Value);
+			ConstantExpressionEvaluator.Evaluate(greater, context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken).Value).Value);
 
 		var intUnsigned = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1), "+", new IntegerLiteralExpressionSyntax(default, 1UL, "uint"));
 		var unsignedInt = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1UL, "uint"), "+", new IntegerLiteralExpressionSyntax(default, 1));

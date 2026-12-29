@@ -105,8 +105,7 @@ public sealed class LoweringTraceTests : CompilerTestBase
 		Assert.Equal([branch.Condition], branch.WhenFalse.Arguments);
 		Assert.Empty(skipped.Instructions.OfType<MirInvoke>());
 		Assert.IsType<MirBlockParameter>(skipped.Instructions[0]);
-		Assert.Empty(MirControlFlow.Successors(branch).Select(edge => edge.Target)
-			.Where(target => target != evaluated.Id && target != skipped.Id));
+		Assert.DoesNotContain(MirControlFlow.Successors(branch).Select(edge => edge.Target), target => target != evaluated.Id && target != skipped.Id);
 	}
 
 	/// <summary>

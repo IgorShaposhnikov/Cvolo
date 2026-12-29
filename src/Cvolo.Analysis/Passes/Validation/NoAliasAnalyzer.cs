@@ -339,9 +339,12 @@ internal sealed class NoAliasAnalyzer
 				return null;
 		}
 
+		if (declaration.Body is not { } body)
+			return null;
+
 		var stores = new List<int>();
 
-		foreach (var statement in declaration.Body.Statements)
+		foreach (var statement in body.Statements)
 		{
 			if (statement is not ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax identifier, Right: IntegerLiteralExpressionSyntax literal } assignment })
 				return null;

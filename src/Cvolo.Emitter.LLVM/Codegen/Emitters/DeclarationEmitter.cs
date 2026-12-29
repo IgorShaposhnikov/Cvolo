@@ -14,8 +14,7 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// </summary>
 internal sealed class DeclarationEmitter(
 	CodegenContext codegen,
-	Func<TypeSymbol, LLVMTypeRef> lowerFfiType,
-	IReadOnlySet<string>? definedGlobalNames)
+	Func<TypeSymbol, LLVMTypeRef> lowerFfiType)
 {
 	/// <summary>
 	/// Tracks export aliases already materialized during declaration emission.

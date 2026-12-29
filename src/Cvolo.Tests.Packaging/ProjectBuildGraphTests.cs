@@ -38,7 +38,7 @@ public sealed class ProjectBuildGraphTests : IDisposable
 		Assert.Equal(Path.GetFullPath(common), graph.Nodes[0].ProjectPath);
 		Assert.Equal(Path.GetFullPath(app), graph.Root.ProjectPath);
 		Assert.Equal(Path.GetFullPath(app), graph.Nodes[^1].ProjectPath);
-		Assert.Single(graph.Nodes.Where(node => string.Equals(node.ProjectPath, Path.GetFullPath(common), StringComparison.OrdinalIgnoreCase)));
+		Assert.Single(graph.Nodes, node => string.Equals(node.ProjectPath, Path.GetFullPath(common), StringComparison.OrdinalIgnoreCase));
 	}
 
 	[Fact]

@@ -302,14 +302,14 @@ public sealed class EnumsTests : CompilerTestBase
 			return name == "Read" ? 2L : null;
 		}
 
-		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, TypeSymbol.Byte, Lookup);
+		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(6L, (long)Assert.IsType<IntegerConstant>(result.Value).Value);
 
 		var arithmetic = new BinaryExpressionSyntax(default, previous, "+", mask);
-		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, TypeSymbol.Byte, Lookup).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var forward = new IdentifierExpressionSyntax(default, "Later");
-		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, TypeSymbol.Byte, Lookup).Value);
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value);
 	}
 
 	/// <summary>
@@ -393,13 +393,13 @@ public sealed class EnumsTests : CompilerTestBase
 			default,
 			new IdentifierExpressionSyntax(default, "Alpha"),
 			"One");
-		var alphaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, alpha, context);
+		var alphaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, alpha, context, cancellation: TestContext.Current.CancellationToken);
 		var alphaConstant = Assert.IsType<EnumConstant>(alphaResult.Value);
 		Assert.Equal(alpha.Identity, alphaConstant.Type);
 		Assert.Equal("One", alphaConstant.Variant);
 		Assert.Equal(1L, alphaConstant.Value);
 
-		var betaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, beta, context);
+		var betaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, beta, context, cancellation: TestContext.Current.CancellationToken);
 		var invalid = Assert.IsType<ConstantInvalid>(betaResult.Value);
 		Assert.Equal(DiagnosticIds.DefaultParameterConversionInvalid, invalid.DiagnosticId);
 	}

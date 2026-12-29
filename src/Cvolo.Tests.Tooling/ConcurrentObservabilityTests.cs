@@ -31,32 +31,28 @@ public sealed class ConcurrentObservabilityTests
 	/// Forwards to the real observer and additionally records event codes synchronously, so a test
 	/// can observe that a participant reached a specific stage without racing the bounded queue.
 	/// </summary>
-	private sealed class RecordingObserver : ICompilerObserver
+	private sealed class RecordingObserver(ICompilerObserver inner) : ICompilerObserver
 	{
-		private readonly ICompilerObserver _inner;
-
-		public RecordingObserver(ICompilerObserver inner) => _inner = inner;
-
 		public ConcurrentQueue<string> Codes { get; } = new();
 
-		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail) => _inner.IsEnabled(kind, detail);
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail) => inner.IsEnabled(kind, detail);
 
 		public IOperationScope BeginOperation(in OperationStart start)
 		{
 			Codes.Enqueue(start.Event);
-			return _inner.BeginOperation(start);
+			return inner.BeginOperation(start);
 		}
 
 		public void Emit(in CompilerEvent value)
 		{
 			Codes.Enqueue(value.Event);
-			_inner.Emit(value);
+			inner.Emit(value);
 		}
 
 		public void EmitLifecycle(in CompilerEvent value)
 		{
 			Codes.Enqueue(value.Event);
-			_inner.EmitLifecycle(value);
+			inner.EmitLifecycle(value);
 		}
 	}
 
@@ -125,7 +121,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Parallel_work_on_independent_sessions_keeps_identities_disjoint()
+	public async Task Parallel_work_on_independent_sessions_keeps_identities_disjoint()
 	{
 		using var firstFixture = TempProject.Create(("Main.cvl", Source));
 		using var secondFixture = TempProject.Create(("Main.cvl", Source));
@@ -140,13 +136,13 @@ public sealed class ConcurrentObservabilityTests
 		{
 			barrier.SignalAndWait();
 			_ = firstProject.InitialSnapshot.PrepareAnalysisV1();
-		});
+		}, cancellationToken: TestContext.Current.CancellationToken);
 		var secondTask = Task.Run(() =>
 		{
 			barrier.SignalAndWait();
 			_ = secondProject.InitialSnapshot.PrepareAnalysisV1();
-		});
-		Task.WaitAll([firstTask, secondTask]);
+		}, cancellationToken: TestContext.Current.CancellationToken);
+		await Task.WhenAll(firstTask, secondTask);
 
 		var firstSnapshotId = firstProject.InitialSnapshot.SnapshotId;
 		var secondSnapshotId = secondProject.InitialSnapshot.SnapshotId;
@@ -176,7 +172,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Concurrent_consumers_of_one_shared_computation_classify_exactly_one_winner()
+	public async Task Concurrent_consumers_of_one_shared_computation_classify_exactly_one_winner()
 	{
 		var (observer, queue) = CreateObserver();
 		var factoryEntered = new ManualResetEventSlim();
@@ -196,7 +192,7 @@ public sealed class ConcurrentObservabilityTests
 
 		var winner = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
 			TaskCreationOptions.LongRunning, TaskScheduler.Default);
-		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10)), "the winner must enter the factory");
+		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10), cancellationToken: TestContext.Current.CancellationToken), "the winner must enter the factory");
 
 		// The winner is mid-computation; the second consumer must classify as blocked-on-existing.
 		var blocked = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
@@ -206,10 +202,10 @@ public sealed class ConcurrentObservabilityTests
 			"both consumers must publish a lazy discovery event");
 
 		releaseFactory.Set();
-		Task.WaitAll([winner, blocked]);
+		await Task.WhenAll(winner, blocked);
 
-		Assert.Equal(42, winner.Result);
-		Assert.Equal(42, blocked.Result);
+		Assert.Equal(42, await winner);
+		Assert.Equal(42, await blocked);
 		Assert.Equal(1, calls); // the shared computation ran exactly once (§19.1.7)
 
 		var events = Drain(queue);
@@ -222,7 +218,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Concurrent_consumers_after_completion_all_reuse_the_cached_value()
+	public async Task Concurrent_consumers_after_completion_all_reuse_the_cached_value()
 	{
 		var (observer, queue) = CreateObserver();
 		var calls = 0;
@@ -247,15 +243,18 @@ public sealed class ConcurrentObservabilityTests
 				return lazy.Value;
 			}))
 			.ToArray();
-		Task.WaitAll(consumers);
+		await Task.WhenAll(consumers);
 
-		Assert.All(consumers, t => Assert.Equal(7, t.Result));
+		foreach (var consumer in consumers)
+		{
+			Assert.Equal(7, await consumer);
+		}
 		Assert.Equal(1, calls); // never recomputed after completion
 		Assert.Equal(4, Drain(queue).Count(e => e.Event.Event == "lazy.reused_completed"));
 	}
 
 	[Fact]
-	public void Cached_failure_is_shared_under_contention_and_never_reexecuted()
+	public async Task Cached_failure_is_shared_under_contention_and_never_reexecuted()
 	{
 		var (observer, queue) = CreateObserver();
 		var calls = 0;
@@ -277,7 +276,7 @@ public sealed class ConcurrentObservabilityTests
 				Assert.Throws<InvalidOperationException>(() => _ = lazy.Value);
 			}))
 			.ToArray();
-		Task.WaitAll(consumers);
+		await Task.WhenAll(consumers);
 
 		Assert.Equal(1, calls); // the failure is cached, not re-executed (§59.2)
 		var events = Drain(queue);
@@ -319,7 +318,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Binder_lock_reports_wait_and_hold_times_when_a_waiter_blocks()
+	public async Task Binder_lock_reports_wait_and_hold_times_when_a_waiter_blocks()
 	{
 		var (inner, queue) = CreateObserver();
 		var recording = new RecordingObserver(inner);
@@ -333,7 +332,7 @@ public sealed class ConcurrentObservabilityTests
 			releaseHolder.Wait(Timeout.Infinite);
 			return 1;
 		}), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-		Assert.True(holderInside.Wait(TimeSpan.FromSeconds(10)), "the holder must acquire the lock first");
+		Assert.True(holderInside.Wait(TimeSpan.FromSeconds(10), cancellationToken: TestContext.Current.CancellationToken), "the holder must acquire the lock first");
 
 		var waiterEntered = new ManualResetEventSlim();
 		var waiter = Task.Factory.StartNew(() =>
@@ -343,7 +342,7 @@ public sealed class ConcurrentObservabilityTests
 		}, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
 		// The waiter publishes lock.wait.started and then blocks on acquisition: causality, not a sleep.
-		Assert.True(waiterEntered.Wait(TimeSpan.FromSeconds(10)), "the waiter task must start");
+		Assert.True(waiterEntered.Wait(TimeSpan.FromSeconds(10), cancellationToken: TestContext.Current.CancellationToken), "the waiter task must start");
 		SpinUntil(
 			() => recording.Codes.Contains("lock.wait.started"),
 			TimeSpan.FromSeconds(10),
@@ -351,9 +350,9 @@ public sealed class ConcurrentObservabilityTests
 		Assert.False(waiter.IsCompleted, "the waiter must still be blocked while the holder is inside the body");
 
 		releaseHolder.Set();
-		Task.WaitAll([holder, waiter]);
-		Assert.Equal(1, holder.Result);
-		Assert.Equal(2, waiter.Result);
+		await Task.WhenAll(holder, waiter);
+		Assert.Equal(1, await holder);
+		Assert.Equal(2, await waiter);
 
 		var events = Drain(queue);
 		var waits = events.Where(e => e.Event.Event == "lock.wait.completed").ToList();
@@ -371,7 +370,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Reentrant_binder_lock_on_the_same_gate_completes_without_deadlock()
+	public async Task Reentrant_binder_lock_on_the_same_gate_completes_without_deadlock()
 	{
 		var (observer, queue) = CreateObserver();
 		var gate = new object();
@@ -379,8 +378,8 @@ public sealed class ConcurrentObservabilityTests
 		var task = Task.Run(() => ObservedBinderLock.Run(observer, gate, "binder_context.lock_wait", () =>
 			ObservedBinderLock.Run(observer, gate, "binder_context.lock_wait", () => 99)));
 
-		Assert.True(task.Wait(TimeSpan.FromSeconds(10)), "a reentrant lock on the same gate must not deadlock");
-		Assert.Equal(99, task.Result);
+		var result = await task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+		Assert.Equal(99, result);
 
 		var events = Drain(queue);
 		Assert.Equal(2, events.Count(e => e.Event.Event == "lock.wait.completed"));
@@ -388,7 +387,7 @@ public sealed class ConcurrentObservabilityTests
 	}
 
 	[Fact]
-	public void Interleaved_multithreaded_work_publishes_balanced_spans_with_no_catalog_violations()
+	public async Task Interleaved_multithreaded_work_publishes_balanced_spans_with_no_catalog_violations()
 	{
 		var catalog = EventCatalog.CreateKernelCatalog();
 		var options = new ObservabilityOptions
@@ -433,7 +432,7 @@ public sealed class ConcurrentObservabilityTests
 			}
 		})).ToArray();
 
-		Assert.True(Task.WaitAll(tasks, TimeSpan.FromMinutes(2)), "concurrent tooling work must complete");
+		await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
 		Assert.Empty(failures);
 
 		var events = Drain(queue);

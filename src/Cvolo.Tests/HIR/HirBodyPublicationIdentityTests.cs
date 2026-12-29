@@ -307,9 +307,8 @@ public sealed class HirBodyPublicationIdentityTests : CompilerTestBase
 		Assert.Null(context.GetHirBody(declarations["BoundRecoveryIdentity"]));
 		Assert.False(context.HirPublicationState.Contains(declarations["BoundRecoveryIdentity"]));
 
-		Assert.False(typeof(HirUnavailableBody).GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-			.Any(property => property.PropertyType == typeof(HirBody) || property.PropertyType == typeof(HirOperation)
-				|| property.PropertyType == typeof(System.Collections.Generic.IEnumerable<HirOperation>)));
+		Assert.DoesNotContain(typeof(HirUnavailableBody).GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic), property => property.PropertyType == typeof(HirBody) || property.PropertyType == typeof(HirOperation)
+				|| property.PropertyType == typeof(System.Collections.Generic.IEnumerable<HirOperation>));
 
 		var validBody = Assert.IsType<HirBody>(context.GetHirBody(declarations["ValidBoundBody"]));
 		Assert.Equal(HirBodyStatus.ValidConcrete, validBody.Status);

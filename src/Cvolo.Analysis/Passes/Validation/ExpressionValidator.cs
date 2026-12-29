@@ -3420,9 +3420,10 @@ internal sealed class ExpressionValidator(
 
 		// Namespace-qualified global access: Ns.Sub.Member. Resolved before the receiver is
 		// checked as an expression so 'Math' is not reported as an undefined variable.
-		if (TryResolveNamespaceGlobal(expr, scope, out var globalSymbol))
+		if (TryResolveNamespaceGlobal(expr, scope, out var globalSymbol) && globalSymbol is not null)
 		{
 			RecordGlobalPlace(expr, globalSymbol);
+
 			return globalSymbol.Type;
 		}
 
@@ -5765,7 +5766,7 @@ internal sealed class ExpressionValidator(
 			.ToList();
 		if (matches.Any(function => function.IsBuiltin))
 		{
-			ReportBuiltinMethodGroupAsDelegate(groupRef.Span, groupRef.ToString(), delegateType.Name);
+			ReportBuiltinMethodGroupAsDelegate(groupRef.Span, groupRef.ToString() ?? string.Empty, delegateType.Name);
 
 			return;
 		}
@@ -6203,7 +6204,7 @@ internal sealed class ExpressionValidator(
 				{
 					if (IsBuiltinExtensionMethodGroup(addressMember, scope))
 					{
-						ReportBuiltinMethodGroupAsDelegate(addressMember.Span, addressMember.ToString(), delegateType.Name);
+						ReportBuiltinMethodGroupAsDelegate(addressMember.Span, addressMember.ToString() ?? string.Empty, delegateType.Name);
 
 						return;
 					}
@@ -6270,7 +6271,7 @@ internal sealed class ExpressionValidator(
 		{
 			if (IsBuiltinExtensionMethodGroup(groupMember, scope))
 			{
-				ReportBuiltinMethodGroupAsDelegate(groupMember.Span, groupMember.ToString(), delegateType.Name);
+				ReportBuiltinMethodGroupAsDelegate(groupMember.Span, groupMember.ToString() ?? string.Empty, delegateType.Name);
 
 				return;
 			}
@@ -7456,7 +7457,7 @@ internal sealed class ExpressionValidator(
 				// conversion yielding Option<Enum> (None when the value matches no
 				// declared variant); the raw enum is only available in unsafe code.
 				var operandType = GetType(unary.Operand, scope);
-				if (operandType is not EnumTypeSymbol && TypeSymbol.IsIntegerType(operandType))
+				if (operandType is not null && operandType is not EnumTypeSymbol && TypeSymbol.IsIntegerType(operandType))
 					return context.ResolveType($"Option<{castEnum.Name}>") ?? result;
 			}
 

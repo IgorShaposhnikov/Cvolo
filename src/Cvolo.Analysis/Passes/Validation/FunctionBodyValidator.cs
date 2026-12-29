@@ -372,7 +372,7 @@ internal sealed class FunctionBodyValidator(
 			isMutating = false;
 
 			// Guard: 'ref this' methods are strictly forbidden from mutating fields.
-			if (structType is not null && DetectFieldMutation(method.Body, structType))
+			if (structType is not null && method.Body is { } body && DetectFieldMutation(body, structType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				var message = $"Extension method '{method.Name}' declares read-only 'ref this' receiver but mutates field(s) of '{extendedTypeName}'.";
@@ -392,7 +392,7 @@ internal sealed class FunctionBodyValidator(
 			}
 			else
 			{
-				isMutating = structType is not null && DetectFieldMutation(method.Body, structType);
+				isMutating = structType is not null && method.Body is { } body && DetectFieldMutation(body, structType);
 			}
 
 			// CVL1011 Warning: Notify developer when auto-inference infers mutability.

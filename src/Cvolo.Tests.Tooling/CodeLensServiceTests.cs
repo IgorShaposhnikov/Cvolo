@@ -319,7 +319,7 @@ public sealed class CodeLensServiceTests
 		using (x.Fixture)
 		{
 			var lenses = x.Document.GetCodeLenses();
-			Assert.Empty(x.Document.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+			Assert.DoesNotContain(x.Document.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
 			Assert.Equal("1 reference", ReferenceLensFor(lenses, x.Document, "Limit")!.Title);
 
 			// The struct and its constructor share the name, so the constructor lens is selected by

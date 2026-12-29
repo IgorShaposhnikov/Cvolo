@@ -22,13 +22,13 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 	public void StaleGraphRevisionCannotSupplyFlowFacts()
 	{
 		var body = Lower(out _, out _);
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 
 		var stale = body with { Revision = new MirGraphRevision() };
 		Assert.False(facts.Matches(stale, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		Assert.Null(MirOwnershipFlowFacts.Capture(stale));
+		Assert.Null(MirOwnershipFlowFacts.Capture(stale, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.NotSame(body.Revision, stale.Revision);
 		Assert.NotEqual(body.Revision.Identity, stale.Revision.Identity);
 	}
@@ -41,7 +41,7 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 	public void CleanupElaborationInvalidatesPriorOwnershipFacts()
 	{
 		var body = Lower(out _, out _);
-		var prior = MirOwnershipFlowFacts.Capture(body);
+		var prior = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(prior);
 
 		var elaborated = new MirCleanupElaboration(body).Elaborate();
@@ -50,7 +50,7 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 		Assert.False(prior!.Matches(verified, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.False(ReferenceEquals(prior.FlowFacts.GraphRevision, verified.Revision));
 
-		var current = MirOwnershipFlowFacts.Capture(verified);
+		var current = MirOwnershipFlowFacts.Capture(verified, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(current);
 		Assert.True(current!.Matches(verified, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.True(current.DependencyVersions.ContainsKey("mir.cleanup"));
@@ -64,7 +64,7 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 	public void PolicyRevisionChangeInvalidatesCachedFacts()
 	{
 		var body = Lower(out _, out _);
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.False(facts.Matches(body, "mir.ownership-flow.next"));
@@ -72,7 +72,7 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 		Assert.True(facts.FlowFacts.Matches(
 			body.Revision, body.BodyInstanceId, MirOwnershipFlowFacts.SemanticPolicyRevision));
 
-		var liveness = MirValueLiveness.Analyze(body, Transitions(body));
+		var liveness = MirValueLiveness.Analyze(body, Transitions(body), cancellationToken: TestContext.Current.CancellationToken);
 		Assert.True(liveness.Facts.Matches(body.Revision, body.BodyInstanceId, MirValueLiveness.PolicyRevision));
 		Assert.False(liveness.Facts.Matches(body.Revision, body.BodyInstanceId, "mir.value-liveness.next"));
 	}
@@ -88,7 +88,7 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 		using var cancellation = new CancellationTokenSource();
 		cancellation.Cancel();
 		Assert.Null(MirOwnershipFlowFacts.Capture(body, cancellationToken: cancellation.Token));
-		Assert.Null(MirOwnershipFlowFacts.Capture(body, limits: new FlowTerminationPolicy(MaxSteps: 1)));
+		Assert.Null(MirOwnershipFlowFacts.Capture(body, limits: new FlowTerminationPolicy(MaxSteps: 1), cancellationToken: TestContext.Current.CancellationToken));
 
 		Assert.False(MirValueLiveness.TryAnalyze(
 			body, Transitions(body), out var liveness, out var failure, cancellation.Token));
@@ -116,13 +116,13 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 		Assert.False(cached.MatchesBodyInstance(other));
 		Assert.False(cached.MatchesBodyInstance(null));
 
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 		var replacementInstance = new MirBodyInstanceId(other, body.Revision);
 		var replacementReceipt = body.CleanupReceipt! with { ElaboratedInstance = replacementInstance };
 		var replacement = body with { CleanupReceipt = replacementReceipt };
 		Assert.False(facts!.Matches(replacement, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		Assert.Null(MirOwnershipFlowFacts.Capture(replacement));
+		Assert.Null(MirOwnershipFlowFacts.Capture(replacement, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -134,17 +134,17 @@ public sealed class AnalysisRevisionTests : CompilerTestBase
 	{
 		var body = Lower(out _, out _);
 		var unelaborated = body with { CleanupReceipt = null };
-		Assert.Null(MirOwnershipFlowFacts.Capture(unelaborated));
+		Assert.Null(MirOwnershipFlowFacts.Capture(unelaborated, cancellationToken: TestContext.Current.CancellationToken));
 
 		var provisional = body with { GraphState = MirGraphState.Built };
-		Assert.Null(MirOwnershipFlowFacts.Capture(provisional));
+		Assert.Null(MirOwnershipFlowFacts.Capture(provisional, cancellationToken: TestContext.Current.CancellationToken));
 
 		var wrongInstance = body.CleanupReceipt! with
 		{
 			ElaboratedInstance = new MirBodyInstanceId(
 				new HirBodyInstanceId(new HirSnapshotRevision(new object()), 99), body.Revision)
 		};
-		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = wrongInstance }));
+		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = wrongInstance }, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	private static IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> Transitions(MirBody body)

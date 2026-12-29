@@ -51,12 +51,12 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 		const string fixture = "MirEmission/DetachedPayloadArrayOwners.cvl";
 		using var generator = new CodeGenerator("verified-detached-owner-payload", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
 			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
 		Assert.Equal(3, forward.Abi.Return.OwnershipState!.Extent);
 		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_move_live_slot", ir);
 		Assert.Contains("mir_drop_array_check", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -84,8 +84,8 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 		const string fixture = "MirEmission/PartialStructOwnerTransport.cvl";
 		using var generator = new CodeGenerator("verified-partial-struct", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
-		var ir = generator.Emit(module, file);
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_moved_field_state", ir);
 		Assert.Contains("mir_moved_field_payload", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -117,7 +117,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 	{
 		using var generator = new CodeGenerator("verified-nested-whole-owner", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var ir = generator.Emit(executable.GetVerifiedModule(), file);
+		var ir = generator.Emit(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken), file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(operation, ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		var directory = Directory.CreateTempSubdirectory("cvolo-nested-whole-owner-");
@@ -143,7 +143,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity",
 			System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance));
 		Assert.Equal(original, generator.Module.PrintToString());
@@ -160,8 +160,8 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
 		ClearResolvedMaps(executable.Context);
 
-		var module = executable.GetVerifiedModule();
-		var ir = generator.Emit(module, file);
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(generator.VerifiedSemanticMapsDetached);
 		Assert.Contains("mir_prologue", ir);
@@ -178,7 +178,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 	{
 		using var generator = new CodeGenerator("exit-inventory", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
-		var graph = executable.GetVerifiedModule().Plan.Bodies[0].Graph;
+		var graph = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken).Plan.Bodies[0].Graph;
 		Assert.Empty(MirScalarModulePlan.InspectOperationCoverage(graph));
 		var block = graph.Blocks.First(candidate => candidate.Terminator is MirReturn);
 		var returned = (MirReturn)block.Terminator;
@@ -221,7 +221,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 	{
 		using var generator = new CodeGenerator("verified-boundaries", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(external, !module.Boundaries.ExternalDeclarations.IsEmpty);
 		Assert.Equal(dispatch, !module.Boundaries.Dispatches.IsEmpty);
 		Assert.Empty(module.Boundaries.Runtime);
@@ -232,7 +232,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 			Assert.Same(module.Target, receipt.Abi.Target);
 		});
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-boundary-");
 		try
@@ -319,7 +319,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 
 			using var generator = new CodeGenerator("verified-package", new TargetLayout());
 			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
-			var module = executable.GetVerifiedModule();
+			var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 			Assert.Equal(3, module.Boundaries.ImportedCallables.Count);
 			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
@@ -346,10 +346,10 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 			using var unauthorized = new CodeGenerator("unauthorized-package", new TargetLayout());
 			var (uncheckedInput, _) = Prepare("MirEmission/VerifiedImportedScalar.cvl", unauthorized, imported: artifact, authorizeImport: false);
 			var original = unauthorized.Module.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => uncheckedInput.GetVerifiedModule());
+			Assert.Throws<InvalidOperationException>(() => uncheckedInput.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 			Assert.Equal(original, unauthorized.Module.PrintToString());
 
-			var ir = generator.Emit(module, file);
+			var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 			Assert.Contains("mir_imported_call", ir);
 			generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, Assert.Single(link.GetVerifiedBitcodePaths())).ExitCode);
@@ -357,8 +357,8 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 			var emitted = generator.Module.PrintToString();
 			var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name == "ScalarApi.Pair");
 			structure.StorageFields[0].Visibility = Visibility.Private;
-			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 			Assert.Equal(emitted, generator.Module.PrintToString());
 		}
 		finally
@@ -376,14 +376,14 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 	{
 		using var generator = new CodeGenerator("verified-enum-revision", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedEnumArrayTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var enumeration = executable.Context.EnumTypes.Values.Single(type => type.Name == "State");
 
 		enumeration.IsFlags = !enumeration.IsFlags;
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -398,7 +398,7 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 	{
 		using var generator = new CodeGenerator("verified-source-scope", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var source = new CompilationContext("", "unregistered-source.cvl");
 		var unit = new CompilationUnitSyntax(default, source, [], null, []);
@@ -411,9 +411,9 @@ public sealed class MirScalarEmissionMigrationAndPartialStateTests : MirScalarEm
 			executable.Context.FileContexts.Add(unit, source);
 		}
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 	}
 

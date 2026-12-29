@@ -1563,6 +1563,9 @@ internal static class SymbolResolver
 		string? writtenType,
 		int position)
 	{
+		if (writtenType is null)
+			return null;
+
 		var leaf = LeafType(writtenType).TrimEnd('*', '[', ']');
 		if (leaf.Length == 0 || !context.IsActiveGenericParameter(leaf))
 			return null;

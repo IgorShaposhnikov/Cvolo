@@ -140,7 +140,7 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 		var altered = new PreparedExecutableCompilation(executable.Units, executable.Context, executable.HeapCleanupPlans, entries,
 			executable.Globals, null, executable.Functions, executable.Signatures, executable.Delegates, dependencies, coverage);
 
-		Assert.Throws<InvalidOperationException>(() => altered.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => altered.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -187,7 +187,7 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 			""";
 		using var generator = new CodeGenerator("generated-proofs", new TargetLayout());
 		var (executable, _) = PrepareFixture(source, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.Plan.Bodies, body =>
 			body.Graph.LambdaOrigin is not null || body.Graph.ForwardingThunk is not null);
 		Assert.All(module.Plan.Bodies, body =>
@@ -209,12 +209,12 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 	{
 		using var producer = new CodeGenerator("physical-producer", new TargetLayout());
 		var (executable, file) = PrepareFixture("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", producer);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		using var consumer = new CodeGenerator("physical-consumer", new TargetLayout(),
 			definedGlobalNames: new HashSet<string>(StringComparer.Ordinal));
 		var original = consumer.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, consumer.Module.PrintToString());
 	}
 
@@ -231,7 +231,7 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 			.First(candidate => candidate.FilePath.EndsWith("ForeignNestedBooleanStorage.cvl", StringComparison.OrdinalIgnoreCase));
 		var original = generator.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", BindingFlags.Instance | BindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		Assert.Equal(original, generator.Module.PrintToString());

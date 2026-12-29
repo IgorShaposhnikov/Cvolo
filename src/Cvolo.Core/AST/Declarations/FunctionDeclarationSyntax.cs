@@ -13,7 +13,7 @@ public sealed class FunctionDeclarationSyntax(
 	string name,
 	IReadOnlyList<string> genericParameters,
 	IReadOnlyList<ParameterSyntax> parameters,
-	BlockStatementSyntax body,
+	BlockStatementSyntax? body,
 	IReadOnlyList<AttributeSyntax>? attributes = null,
 	SafetyTier? modifier = null,
 	ReceiverContract receiver = ReceiverContract.None,
@@ -75,7 +75,7 @@ public sealed class FunctionDeclarationSyntax(
 	/// <summary>
 	/// The function body block.
 	/// </summary>
-	public BlockStatementSyntax Body { get; } = body;
+	public BlockStatementSyntax? Body { get; } = body;
 
 	/// <summary>
 	/// True when the declaration carries a body.

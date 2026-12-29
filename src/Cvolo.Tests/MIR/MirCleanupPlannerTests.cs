@@ -324,7 +324,6 @@ public sealed class MirCleanupPlannerTests : CompilerTestBase
 	{
 		var graph = Lower("FormattingContracts/BoundFormattingBody.cvl", "PrintBoundFormatting");
 		AssertValidPlan(graph);
-		Assert.NotNull(graph.TextPlans);
 		Assert.All(graph.TextPlans, plan => Assert.NotNull(plan));
 	}
 
@@ -483,13 +482,11 @@ public sealed class MirCleanupPlannerTests : CompilerTestBase
 	{
 		var graph = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
 		var facts = graph.CleanupFacts!;
-		var owner = facts.Owners.First();
 		var allocationId = facts.Allocations.Keys.First();
 		var original = facts.Allocations[allocationId];
 		var mismatched = original with { AllocatorInstanceIdentity = "allocator.instance:other" };
 		var forged = facts with { Allocations = facts.Allocations.SetItem(allocationId, mismatched) };
 		Assert.False(MirCleanupPlanner.Validate(graph, forged, out _));
-		Assert.NotNull(owner);
 	}
 
 	private static void AssertValidPlan(MirBody graph)

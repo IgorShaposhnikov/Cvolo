@@ -454,8 +454,8 @@ public int CountModes(int value = HiddenMode.Count)
 		var capture = Assert.IsType<CaptureResult.Captured>(
 			workspace.CaptureUniverseV1(
 				new ToolingCaptureRequest(consumerDirectory, LibraryPaths: [packagePath]),
-				FileSystemCompilerInputReader.Instance));
-		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(capture.Capture));
+				FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(capture.Capture, cancellation: TestContext.Current.CancellationToken));
 		var external = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Parity");
 		var capturedDefaults = external.CallableDefaults;
 		Assert.NotNull(capturedDefaults);
@@ -595,7 +595,7 @@ public int CountModes(int value = HiddenMode.Count)
 			]
 		};
 
-		var unit = Assert.Single(metadata.CreateCompilationUnits("DefaultApi", "1.0.0"));
+		var unit = Assert.Single(metadata.CreateCompilationUnits("DefaultApi", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var binder = new Binder();
 		var triple = pointerBytes == 4 ? "i686-pc-linux-gnu" : "x86_64-pc-linux-gnu";
 		binder.Context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));

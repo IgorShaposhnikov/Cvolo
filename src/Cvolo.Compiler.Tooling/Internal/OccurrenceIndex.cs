@@ -129,7 +129,8 @@ internal sealed class OccurrenceIndex
 					}
 
 					occurrences.Add(new Occurrence(documentId, span, isDeclaration));
-					symbolOfDeclaration.TryAdd(navigation.Declaration(navigable.SymbolId), navigable.SymbolId);
+					if (navigation.Declaration(navigable.SymbolId) is { } declaration)
+						symbolOfDeclaration.TryAdd(declaration, navigable.SymbolId);
 
 					continue;
 				}

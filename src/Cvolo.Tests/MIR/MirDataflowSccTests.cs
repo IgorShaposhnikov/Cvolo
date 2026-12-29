@@ -57,7 +57,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[third] = [new MirFlowTransition(second, backEdge)]
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(used, result.Incoming[second].Contains(value));
 		Assert.Equal(used, result.Incoming[third].Contains(value));
@@ -115,7 +115,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[innerBodyPosition] = [new MirFlowTransition(innerPosition, innerBackEdge)]
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Contains(outerParameter, result.Incoming[innerPosition]);
 		Assert.Contains(outerParameter, result.Incoming[innerBodyPosition]);
@@ -171,7 +171,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[exitPosition] = []
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Contains(condition, result.Before(entryPosition, 1));
 		Assert.Contains(leftValue, result.Before(leftPosition, 1));
@@ -226,7 +226,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[secondEnd] = []
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(firstValue, Assert.Single(result.Incoming[firstAction]));
 		Assert.Equal(secondValue, Assert.Single(result.Incoming[secondAction]));
@@ -264,7 +264,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[loopPosition] = [new MirFlowTransition(loopPosition, Edge(loop))]
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.DoesNotContain(loopValue, result.Incoming[loopPosition]);
 		Assert.Contains(loopValue, result.Before(loopPosition, 1));
@@ -301,10 +301,10 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[Position(exit)] = []
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.False(result.Incoming.ContainsKey(Position(unreachable)));
-		Assert.False(result.Facts.Reachability.Contains(Position(unreachable)));
+		Assert.DoesNotContain(Position(unreachable), result.Facts.Reachability);
 		Assert.DoesNotContain(deadValue, result.Incoming.Values.SelectMany(value => value));
 	}
 
@@ -335,7 +335,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 		};
 
 		Assert.False(MirValueLiveness.TryAnalyze(
-			body, transitions, out var budgetResult, out var budgetFailure, limits: new FlowTerminationPolicy(MaxSteps: 1)));
+			body, transitions, out var budgetResult, out var budgetFailure, limits: new FlowTerminationPolicy(MaxSteps: 1), cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(budgetResult);
 		Assert.Equal(FlowSolveStatus.BudgetExceeded, budgetFailure!.Status);
 
@@ -380,7 +380,7 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[targetPosition] = []
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Empty(result.Incoming[targetPosition]);
 		Assert.Contains(argument, result.Before(entryPosition, 1));
@@ -419,10 +419,10 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 			[loopPosition] = [new MirFlowTransition(loopPosition, Edge(loop))]
 		};
 
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
-		Assert.True(result.Facts.Reachability.Contains(entryPosition));
-		Assert.True(result.Facts.Reachability.Contains(loopPosition));
+		Assert.Contains(entryPosition, result.Facts.Reachability);
+		Assert.Contains(loopPosition, result.Facts.Reachability);
 		Assert.DoesNotContain(loopValue, result.Incoming[loopPosition]);
 		Assert.Contains(loopValue, result.Before(loopPosition, 1));
 	}

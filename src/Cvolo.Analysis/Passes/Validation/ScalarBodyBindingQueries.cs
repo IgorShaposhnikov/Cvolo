@@ -91,6 +91,9 @@ internal static class ScalarBodyBindingQueries
 		if (identity is null)
 			return false;
 
+		if (function.Body is not { } body)
+			return false;
+
 		var binaries = new List<BinaryExpressionSyntax>();
 		var declarations = new List<VariableDeclarationSyntax>();
 		var calls = new CallCapture(scope);
@@ -98,7 +101,7 @@ internal static class ScalarBodyBindingQueries
 
 		// A body may share a syntax node with a previous binding operation.
 		// Never overwrite an existing output or append defaults a second time.
-		var slots = input is null ? null : BodyOutputSlots.TryCapture(context, function.Body, declarations, binaries, calls);
+		var slots = input is null ? null : BodyOutputSlots.TryCapture(context, body, declarations, binaries, calls);
 		if (slots is null)
 		{
 			input = null;
@@ -116,7 +119,7 @@ internal static class ScalarBodyBindingQueries
 		}
 
 		var file = context.FileContexts[context.CurrentUnit!];
-		var span = function.Body.Span;
+		var span = body.Span;
 		string? source = null;
 
 		if (span.Start >= 0 && span.Length >= 0 && span.End <= file.Source.Length)
@@ -696,7 +699,10 @@ internal static class ScalarBodyBindingQueries
 			parameters.Add(new ParameterFact(parameter.Name, type));
 		}
 
-		var body = CaptureBlock(context, function.Body, scope, binaries, declarations, calls);
+		if (function.Body is not { } functionBody)
+			return null;
+
+		var body = CaptureBlock(context, functionBody, scope, binaries, declarations, calls);
 
 		return body is null
 			? null
@@ -1378,7 +1384,7 @@ internal static class ScalarBodyBindingQueries
 		if (ambiguous)
 			return null;
 
-		if (!IsSupportedCallTarget(context, target, argumentTypes.Count, statement))
+		if (target is null || !IsSupportedCallTarget(context, target, argumentTypes.Count, statement))
 			return null;
 
 		for (var index = 0; index < argumentTypes.Count; index++)
@@ -1409,7 +1415,7 @@ internal static class ScalarBodyBindingQueries
 		var callFact = new CallFact(
 			calls.Targets.Count,
 			target.Name,
-			target.DeclaringUnit.Context.FilePath,
+			target.DeclaringUnit?.Context.FilePath ?? string.Empty,
 			new StorageType(target.ReturnType.Name),
 			new Sequence<ValueFact>(arguments),
 			new Sequence<StorageType>(argumentFacts),

@@ -311,7 +311,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		var pointerKind = LLVMTypeKind.LLVMPointerTypeKind;
-		var integerKind = LLVMTypeKind.LLVMIntegerTypeKind;
 		var voidKind = LLVMTypeKind.LLVMVoidTypeKind;
 		var integerWidth = (uint)codegen.NativePointerBits;
 		var returnType = type.ReturnType;

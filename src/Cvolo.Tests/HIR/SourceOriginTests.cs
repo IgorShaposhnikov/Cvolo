@@ -48,8 +48,7 @@ public sealed class SourceOriginTests : CompilerTestBase
 			string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var unit = Assert.Single(units!, candidate =>
 			Path.GetFileName(candidate.Context.FilePath) == "BoundOperatorBody.cvl");
-		var declarations = Assert.Single(unit.Members.OfType<ExtensionDeclarationSyntax>()
-			.Where(extension => extension.Operators.Count != 0)).Operators;
+		var declarations = Assert.Single(unit.Members.OfType<ExtensionDeclarationSyntax>(), extension => extension.Operators.Count != 0).Operators;
 		Assert.NotEmpty(declarations);
 		foreach (var declaration in declarations.Where(candidate => candidate.HasBody))
 		{

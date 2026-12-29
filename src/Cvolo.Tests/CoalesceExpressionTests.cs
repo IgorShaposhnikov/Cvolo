@@ -57,7 +57,7 @@ public abstract class CoalesceExpressionTestBase : CompilerTestBase
 	{
 		var (diagnostics, descriptors) = AnalyzeCase(sourcePath);
 
-		Assert.Empty(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+		Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
 		return descriptors;
 	}

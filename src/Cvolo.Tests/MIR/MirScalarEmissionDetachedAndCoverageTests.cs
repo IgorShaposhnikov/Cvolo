@@ -126,7 +126,7 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("operation-inventory", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
-		var selected = executable.GetVerifiedModule().Plan.Bodies.First(body =>
+		var selected = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken).Plan.Bodies.First(body =>
 			body.Graph.Locals.Any(local => MirTypeContracts.IsOwned(local.Type, body.Graph.StorageShapes)));
 		var graph = selected.Graph;
 		Assert.Empty(MirScalarModulePlan.InspectOperationCoverage(graph));
@@ -160,12 +160,12 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("verified-module", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Same(executable.Target, module.Target);
 		Assert.Empty(typeof(VerifiedModule).GetConstructors());
 		Assert.Equal(executable.Coverage.Proofs.Length, module.Plan.Bodies.Length);
 		Assert.All(module.Plan.Bodies, body => Assert.Contains(executable.Coverage.Proofs, proof => ReferenceEquals(proof.Graph, body.Graph)));
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-");
@@ -188,11 +188,11 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("verified-i686-runtime-free", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(4, module.Target.PointerBytes);
 		Assert.Empty(module.Boundaries.Runtime);
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		Assert.DoesNotContain("@malloc(", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -227,7 +227,7 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("unsupported-abi-diagnostic", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
-		var error = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		var error = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Contains("external storage", error.Message, StringComparison.OrdinalIgnoreCase);
 		Assert.DoesNotContain("no compatible linker", error.Message, StringComparison.OrdinalIgnoreCase);
 		Assert.DoesNotContain("clang", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -245,14 +245,14 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 		using var generator = new CodeGenerator("verified-debug", new TargetLayout(),
 			debugInfo: new DebugInfoOptions { Enabled = true, PrimarySourcePath = TestCases.PathOf(fixture) });
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.All(module.Plan.Bodies, body =>
 		{
 			Assert.NotEmpty(body.Debug.Locations);
 			Assert.All(body.Debug.Locations.Values, location => Assert.True(location.Line > 0 && location.Column > 0));
 		});
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("DICompileUnit(", ir);
 		Assert.Contains("DISubprogram(", ir);
 		Assert.Contains("DILocation(", ir);
@@ -283,7 +283,7 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("verified-source-native-link", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var libraries = new List<Cvolo.Analysis.Symbols.FFI.NativeLibraryInfo> { new("native", null, null, null) };
 		var artifact = new ResolvedPackageArtifacts("source-package", "1.0.0", null, null, new PackageApiMetadata(), libraries, [], [], true);
 		var binding = new NativeLinkInput("native", null, "native", artifact.PackageId);
@@ -306,7 +306,7 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	{
 		using var generator = new CodeGenerator("verified-publication", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/VerifiedImportedProducer.cvl", generator, packagePublication: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		module.ValidateForLink();
 
 		var declarations = executable.Context.DeclaredFunctionSymbols.Values

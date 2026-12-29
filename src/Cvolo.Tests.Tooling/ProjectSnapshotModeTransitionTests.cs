@@ -158,7 +158,7 @@ public sealed class ProjectSnapshotModeTransitionTests
 	}
 
 	[Fact]
-	public void Parallel_first_access_after_activation_publishes_the_same_snapshot_id()
+	public async Task Parallel_first_access_after_activation_publishes_the_same_snapshot_id()
 	{
 		using var fixture = TempProject.Create(("Main.cvl", MainText));
 		var (observer, _) = CreateOffObserver();
@@ -175,9 +175,12 @@ public sealed class ProjectSnapshotModeTransitionTests
 			}))
 			.ToArray();
 		gate.Set();
-		Task.WaitAll(tasks);
+		await Task.WhenAll(tasks);
 
-		var identity = Assert.IsType<string>(tasks[0].Result);
-		Assert.All(tasks, task => Assert.Equal(identity, task.Result));
+		var identity = Assert.IsType<string>(await tasks[0]);
+		foreach (var task in tasks)
+		{
+			Assert.Equal(identity, await task);
+		}
 	}
 }

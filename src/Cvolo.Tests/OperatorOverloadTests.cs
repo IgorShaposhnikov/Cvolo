@@ -116,7 +116,7 @@ public sealed class OperatorOverloadTests : CompilerTestBase
 		// style tokens apart in a way that changes the declared spelling.
 		Assert.Equal("op_neg", extension.Operators[1].OperatorToken);
 		Assert.True(extension.Operators[1].IsUnary);
-		Assert.Equal(1, extension.Operators[1].Parameters.Count);
+		Assert.Single(extension.Operators[1].Parameters);
 	}
 
 	[Fact]

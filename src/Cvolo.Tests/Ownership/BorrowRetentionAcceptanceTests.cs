@@ -22,7 +22,7 @@ public sealed class BorrowRetentionAcceptanceTests
 			new BorrowLivenessBlock(0, [BorrowLivenessOperation.Use(handle)], []),
 			new BorrowLivenessBlock(1, [], [])
 		], [(0, 1)], 0);
-		var liveness = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var liveness = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.True(liveness.CanExpire(handle, 0));
 		Assert.False(liveness.IsLiveBefore(1, handle));
 
@@ -70,7 +70,7 @@ public sealed class BorrowRetentionAcceptanceTests
 			new BorrowLivenessBlock(0, [BorrowLivenessOperation.Use(handle, receiver: true)], [])
 		], [], 0);
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveBefore(0, handle));
 		Assert.False(result.IsLiveAfter(0, handle));

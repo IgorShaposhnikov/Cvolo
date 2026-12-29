@@ -75,7 +75,7 @@ public sealed class GenericsTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Generics/EffectiveCandidateRanking.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name == "Read<int>"));
+		Assert.Single(context.MonomorphizedFunctions.Keys, name => name == "Read<int>");
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Skip<", StringComparison.Ordinal));
 	}
 

@@ -193,7 +193,7 @@ public sealed class AnalysisInstrumentationTests
 		var bindCompleted = events.Single(e =>
 			e.Event.Event == "operation.completed" && e.Event.Stage == "bind.project");
 		Assert.Contains(bindCompleted.Event.Outcome, new[] { "success", "degraded" });
-		Assert.Empty(events.Where(e => e.Event.Event == "analysis.faulted"));
+		Assert.DoesNotContain(events, e => e.Event.Event == "analysis.faulted");
 	}
 
 	[Fact]

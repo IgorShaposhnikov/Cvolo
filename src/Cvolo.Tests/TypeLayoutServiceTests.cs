@@ -331,7 +331,7 @@ public sealed class TypeLayoutServiceTests
 
 		Assert.True(service.TryGetLayout(node, out var layout));
 		Assert.Equal(new TypeLayout(8, 8), layout);
-		Assert.Equal<long?>(0, service.TryGetFieldOffset(node, ["Next"]));
+		Assert.Equal<long?>(0, service.TryGetFieldOffset(node, ["Next"], cancellation: TestContext.Current.CancellationToken));
 
 		var rawNode = Struct("RawNode");
 		rawNode.PopulateFields([new StructFieldSymbol("Next", new RawPointerTypeSymbol(rawNode))]);
@@ -399,8 +399,8 @@ public sealed class TypeLayoutServiceTests
 		var type = Struct("Header", ("Kind", TypeSymbol.Int), ("Payload", TypeSymbol.Long), ("Version", TypeSymbol.Byte));
 		var inspection = service.Inspect(type);
 
-		Assert.Equal(inspection.Members.Single(member => member.Name == "Payload").Offset, service.TryGetFieldOffset(type, ["Payload"]));
-		Assert.Equal(inspection.Members.Single(member => member.Name == "Version").Offset, service.TryGetFieldOffset(type, ["Version"]));
+		Assert.Equal(inspection.Members.Single(member => member.Name == "Payload").Offset, service.TryGetFieldOffset(type, ["Payload"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(inspection.Members.Single(member => member.Name == "Version").Offset, service.TryGetFieldOffset(type, ["Version"], cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>Nested field offsets accumulate through enclosing structs.</summary>
@@ -410,8 +410,8 @@ public sealed class TypeLayoutServiceTests
 		var inner = Struct("Inner", ("A", TypeSymbol.Int), ("B", TypeSymbol.Int));
 		var outer = Struct("Outer", ("Nested", inner));
 
-		Assert.Equal(0, Service().TryGetFieldOffset(outer, ["Nested", "A"]));
-		Assert.Equal(4, Service().TryGetFieldOffset(outer, ["Nested", "B"]));
+		Assert.Equal(0, Service().TryGetFieldOffset(outer, ["Nested", "A"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(4, Service().TryGetFieldOffset(outer, ["Nested", "B"], cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>A real zero offset is a valid result, while an unknown member path is unavailable.</summary>
@@ -421,9 +421,9 @@ public sealed class TypeLayoutServiceTests
 		var type = Struct("Pair", ("First", TypeSymbol.Int), ("Second", TypeSymbol.Long));
 		var service = Service();
 
-		Assert.Equal(0L, service.TryGetFieldOffset(type, ["First"]));
-		Assert.Null(service.TryGetFieldOffset(type, ["Missing"]));
-		Assert.Null(service.TryGetFieldOffset(type, ["First", "Nested"]));
+		Assert.Equal(0L, service.TryGetFieldOffset(type, ["First"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Null(service.TryGetFieldOffset(type, ["Missing"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Null(service.TryGetFieldOffset(type, ["First", "Nested"], cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>Stable alignment sorting is adopted only on a strict size win.</summary>
@@ -441,9 +441,9 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal([1, 0, 2], plan.Fields.Select(field => field.PhysicalIndex));
 		Assert.Equal([4L, 0L, 5L], plan.Fields.Select(field => field.Offset));
 		Assert.Equal(["Value", "Kind", "Flags"], plan.PhysicalFields.Select(field => field.Name));
-		Assert.Equal(4, service.TryGetFieldOffset(data, ["Kind"]));
-		Assert.Equal(0, service.TryGetFieldOffset(data, ["Value"]));
-		Assert.Equal(5, service.TryGetFieldOffset(data, ["Flags"]));
+		Assert.Equal(4, service.TryGetFieldOffset(data, ["Kind"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(0, service.TryGetFieldOffset(data, ["Value"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(5, service.TryGetFieldOffset(data, ["Flags"], cancellation: TestContext.Current.CancellationToken));
 
 		// long,int has no size win: source order is retained, and the type is still a
 		// consecutive 16-byte object with no internal padding.
@@ -645,7 +645,7 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(24, nested.Size);
 		Assert.Equal(0, nested.Offset);
 		Assert.Equal(32, layout.Size);
-		Assert.Equal(8, service.TryGetFieldOffset(outer, ["Inner", "Second"]));
+		Assert.Equal(8, service.TryGetFieldOffset(outer, ["Inner", "Second"], cancellation: TestContext.Current.CancellationToken));
 
 		// Without the imported plan the inner struct would be optimized to 16 bytes and the outer
 		// object to 24 bytes, so these numbers show the dependency used the producer's plan.
@@ -871,11 +871,11 @@ public sealed class TypeLayoutServiceTests
 		var pending = new StructTypeSymbol("Pending", [new StructFieldSymbol("first", TypeSymbol.Int)]);
 		pending.MarkLayoutIncomplete();
 
-		Assert.Null(service.TryGetFieldOffset(pending, ["first"]));
+		Assert.Null(service.TryGetFieldOffset(pending, ["first"], cancellation: TestContext.Current.CancellationToken));
 		Assert.Throws<InvalidOperationException>(() => service.GetLayout(pending));
 
 		pending.PopulateFields([new StructFieldSymbol("first", TypeSymbol.Int)]);
-		Assert.Equal(0L, service.TryGetFieldOffset(pending, ["first"]));
+		Assert.Equal(0L, service.TryGetFieldOffset(pending, ["first"], cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -1069,20 +1069,20 @@ public sealed class TypeLayoutServiceTests
 		var first = new TypeLayoutService(target, firstQueries);
 		var oldType = SequentialStruct("Outer", ("Prefix", TypeSymbol.Byte),
 			("Child", SequentialStruct("Inner", ("Prefix", TypeSymbol.Byte), ("Value", TypeSymbol.Int))));
-		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"]));
+		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"], cancellation: TestContext.Current.CancellationToken));
 
 		var nextQueries = firstQueries.ApplyChanges(inputs);
 		var next = new TypeLayoutService(target, nextQueries);
 		var inner = SequentialStruct("Inner", ("Prefix", TypeSymbol.Byte), ("Value", TypeSymbol.Int));
 		var outer = SequentialStruct("Outer", ("Prefix", TypeSymbol.Byte), ("Child", inner));
-		Assert.Equal<long?>(8L, next.TryGetFieldOffset(outer, ["Child", "Value"]));
+		Assert.Equal<long?>(8L, next.TryGetFieldOffset(outer, ["Child", "Value"], cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(1L, nextQueries.GetFamilyStatistics("layout.offset").Reuses);
 
 		inner.PopulateFields([new StructFieldSymbol("Prefix", TypeSymbol.Byte), new StructFieldSymbol("Value", TypeSymbol.Long)]);
-		Assert.Equal<long?>(16L, next.TryGetFieldOffset(outer, ["Child", "Value"]));
+		Assert.Equal<long?>(16L, next.TryGetFieldOffset(outer, ["Child", "Value"], cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(1L, nextQueries.GetFamilyStatistics("layout.offset").Computations);
-		Assert.Null(next.TryGetFieldOffset(outer, ["Child", "Missing"]));
-		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"]));
+		Assert.Null(next.TryGetFieldOffset(outer, ["Child", "Missing"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"], cancellation: TestContext.Current.CancellationToken));
 		GC.KeepAlive(firstQueries);
 	}
 

@@ -243,8 +243,7 @@ public sealed class PackCompileResult : IDisposable
 	public byte[] ProduceBitcode(string targetTriple)
 	{
 		RequireTarget(targetTriple);
-		var hasCachedBitcode = _bitcodeByTarget.TryGetValue(targetTriple, out var cached);
-		if (hasCachedBitcode)
+		if (_bitcodeByTarget.TryGetValue(targetTriple, out var cached))
 			return cached;
 
 		var clang = RequireClang();
@@ -547,9 +546,12 @@ internal static class PackCompilation
 				binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
 			}
 
-			foreach (var (typeName, plan) in artifact.StructLayouts)
+			if (artifact.StructLayouts is { } importedStructs)
 			{
-				binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+				foreach (var (typeName, plan) in importedStructs)
+				{
+					binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+				}
 			}
 
 			if (artifact.UnionLayouts is { } importedUnions)
@@ -573,7 +575,7 @@ internal static class PackCompilation
 						referencePackageId,
 						artifact.Version,
 						artifact.ArtifactFingerprint,
-						requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
+						requiresProducerLayout: artifact.StructLayouts is { Count: > 0 } || artifact.UnionLayouts is { Count: > 0 });
 
 					if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
 					{
@@ -935,13 +937,13 @@ internal static class PackCompilation
 					continue;
 
 				var key = BindingContext.CallableAbiContractKey(ns?.Name, function);
-				var hasSymbol = context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol);
-				if (!hasSymbol)
+				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
 					throw new PackageException("ANALYSIS", $"Missing bound public callable '{key}'.");
 
-				var isAdded = result.TryAdd(key, symbol);
-				if (!isAdded)
+				if (result.ContainsKey(key))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
+
+				result.Add(key, symbol);
 			}
 		}
 
@@ -971,8 +973,7 @@ internal static class PackCompilation
 				if (function.Parameters.Count == 0)
 					continue;
 
-				var hasSymbol = context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol);
-				if (!hasSymbol)
+				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
 					continue;
 
 				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();

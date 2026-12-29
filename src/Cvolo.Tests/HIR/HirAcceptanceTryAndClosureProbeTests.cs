@@ -77,7 +77,7 @@ public sealed class HirAcceptanceTryAndClosureProbeTests : HirAcceptanceScenario
 		Assert.Contains(lambda.Id, call.Arguments);
 		Assert.True(lambda.Id.Ordinal < call.Id.Ordinal);
 		Assert.Equal(LambdaCaptureMode.Default, Assert.Single(lambda.Implementation.CaptureSlots).Mode);
-		Assert.Equal(1, lambda.Implementation.Signature.Parameters.Length);
+		Assert.Single(lambda.Implementation.Signature.Parameters);
 		var lambdaWritten = Assert.IsType<HirWrittenOrigin>(lambda.Origin);
 		var callWritten = Assert.IsType<HirWrittenOrigin>(call.Origin);
 		Assert.True(callWritten.Span.Start <= lambdaWritten.Span.Start && lambdaWritten.Span.End <= callWritten.Span.End);

@@ -75,7 +75,7 @@ public sealed class ObservedLazyModeTransitionTests
 	}
 
 	[Fact]
-	public void A_consumer_after_activation_waits_for_the_factory_started_while_off()
+	public async Task A_consumer_after_activation_waits_for_the_factory_started_while_off()
 	{
 		var (observer, queue) = CreateOffObserver();
 		using var entered = new ManualResetEventSlim(false);
@@ -93,7 +93,7 @@ public sealed class ObservedLazyModeTransitionTests
 			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		try
 		{
-			Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "disabled consumer did not enter factory");
+			Assert.True(entered.Wait(TimeSpan.FromSeconds(10), cancellationToken: TestContext.Current.CancellationToken), "disabled consumer did not enter factory");
 			observer.SetMode(ObservabilityMode.Detailed);
 			var second = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
 				TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -102,8 +102,8 @@ public sealed class ObservedLazyModeTransitionTests
 			// detailed consumer has reached the Lazy instrumentation before release.
 			Assert.True(SpinWait.SpinUntil(() => queue.Count >= 2, TimeSpan.FromSeconds(10)));
 			release.Set();
-			Assert.Equal(42, second.GetAwaiter().GetResult());
-			Assert.Equal(42, initial.GetAwaiter().GetResult());
+			Assert.Equal(42, await second);
+			Assert.Equal(42, await initial);
 			Assert.Equal(1, executions);
 
 			var events = LazyEvents(queue);

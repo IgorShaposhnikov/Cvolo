@@ -128,7 +128,7 @@ public sealed class HirVerifierTests : CompilerTestBase
 		};
 		Assert.False(HirVerifier.TryValidate(truncatedSchedule, inferBackingTransfers: false, out var scheduleFailure));
 		Assert.NotNull(scheduleFailure);
-		Assert.Contains(body.Signature.Callable.ToString(), scheduleFailure!.ToString(), StringComparison.Ordinal);
+		Assert.Contains(body.Signature.Callable.ToString()!, scheduleFailure!.ToString(), StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -287,7 +287,7 @@ public sealed class HirVerifierTests : CompilerTestBase
 		var invalidExport = exportBody with { NativeExport = export with { LinkageName = "" } };
 		Assert.False(HirVerifier.TryValidate(invalidExport, inferBackingTransfers: false, out var exportFailure));
 		Assert.NotNull(exportFailure);
-		Assert.Contains(exportBody.Signature.Callable.ToString(), exportFailure!.ToString(), StringComparison.Ordinal);
+		Assert.Contains(exportBody.Signature.Callable.ToString()!, exportFailure!.ToString(), StringComparison.Ordinal);
 	}
 
 	private static HirBody GetBody(BindingContext context, string function)

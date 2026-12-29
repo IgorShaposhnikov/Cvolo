@@ -66,7 +66,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-requirement", new TargetLayout());
 		var (executable, _) = Prepare("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
 		Assert.DoesNotContain(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		var graph = module.Plan.Bodies
@@ -99,11 +99,11 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-entry-free", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Hosted(module.Target);
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		var entry = PanicEntryBody(ir);
 		Assert.DoesNotContain("alloca", entry, StringComparison.Ordinal);
 		Assert.DoesNotContain("@malloc", entry, StringComparison.Ordinal);
@@ -122,7 +122,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-entry-payload", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var graph = module.Plan.Bodies
 			.Select(body => body.Graph)
 			.First(candidate => candidate.PanicPlans.Length > 0);
@@ -136,7 +136,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 		});
 		var inputs = Hosted(module.Target);
 		var runtime = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
-		var ir = generator.Emit(module, file, runtime, inputs);
+		var ir = generator.Emit(module, file, runtime, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		var entry = PanicEntryBody(ir);
 		Assert.Contains("call void @cvolo_rt_panic_v1(i32 ", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("alloca", entry, StringComparison.Ordinal);
@@ -152,7 +152,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-fallthrough", new TargetLayout());
 		var (executable, _) = Prepare("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", generator);
-		var graph = executable.GetVerifiedModule().Plan.Bodies
+		var graph = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken).Plan.Bodies
 			.Select(body => body.Graph)
 			.First(candidate => candidate.PanicPlans.Length > 0);
 		var plan = graph.PanicPlans[0];
@@ -197,10 +197,10 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 
 		using var generator = new CodeGenerator("panic-fail-stop", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var hosted = Hosted(module.Target);
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, hosted);
-		var ir = generator.Emit(module, file, plan, hosted);
+		var ir = generator.Emit(module, file, plan, hosted, cancellationToken: TestContext.Current.CancellationToken);
 		var entry = PanicEntryBody(ir);
 		Assert.Contains("llvm.trap", entry, StringComparison.Ordinal);
 		Assert.Contains("unreachable", entry, StringComparison.Ordinal);
@@ -237,7 +237,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-unsupported-target", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Freestanding(module.Target, supportsTrap: false);
 		var resolution = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.False(resolution.IsValid);
@@ -254,12 +254,12 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("freestanding-panic", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Freestanding(module.Target);
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
 		Assert.True(Assert.Single(plan.Bindings, binding => binding.Family == RuntimeHookFamily.PanicHandler).IsTargetTrap);
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain("@malloc(", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("@free(", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("@puts(", ir, StringComparison.Ordinal);
@@ -279,10 +279,10 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("freestanding-trap-no-resume", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Freestanding(module.Target);
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		var entry = PanicEntryBody(ir);
 		Assert.Contains("llvm.trap", entry, StringComparison.Ordinal);
 		Assert.Contains("unreachable", entry, StringComparison.Ordinal);
@@ -339,10 +339,10 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 
 		using var generator = new CodeGenerator("panic-static-diagnostics", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Hosted(module.Target);
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		var entry = PanicEntryBody(ir);
 		Assert.DoesNotContain("alloca", entry, StringComparison.Ordinal);
 		Assert.Contains("@mir_panic_payload", ir, StringComparison.Ordinal);
@@ -358,7 +358,7 @@ public sealed class MirPanicLoweringTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-only-no-allocator", new TargetLayout());
 		var (executable, _) = Prepare("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
 		Assert.DoesNotContain(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.DoesNotContain(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultDeallocator);

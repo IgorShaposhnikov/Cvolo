@@ -72,14 +72,14 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 
 		foreach (var policy in new[] { IntegerConstantPolicy.DefaultArgument, IntegerConstantPolicy.NumericProbe, IntegerConstantPolicy.EdgeOperand, IntegerConstantPolicy.GlobalInitializer })
 		{
-			var result = ConstantExpressionEvaluator.Evaluate(sum, context, policy);
+			var result = ConstantExpressionEvaluator.Evaluate(sum, context, policy, cancellation: TestContext.Current.CancellationToken);
 			var integer = Assert.IsType<IntegerConstant>(result.Value);
 			Assert.Equal(TypeSymbol.Int, integer.Type);
 			Assert.Equal(new BigInteger(int.MinValue), integer.Value);
 			Assert.Equal(32, integer.Width);
 		}
 
-		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent).Value);
+		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(TypeSymbol.Long, extent.Type);
 		Assert.Equal(new BigInteger(2147483648L), extent.Value);
 		Assert.Equal(64, extent.Width);
@@ -122,7 +122,7 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 		var literal = new DoubleLiteralExpressionSyntax(default, value);
 		var cast = new UnaryExpressionSyntax(default, $"({target})", literal);
 
-		var result = ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		if (expected is null)
 		{
 			var invalid = Assert.IsType<ConstantInvalid>(result.Value);
@@ -147,7 +147,7 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 		var right = new IntegerLiteralExpressionSyntax(default, 1);
 		var sum = new BinaryExpressionSyntax(default, left, "+", right);
 
-		var probe = ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.NumericProbe);
+		var probe = ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(probe.Value).Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 		Assert.False(context.Diagnostics.HasErrors);
@@ -156,7 +156,7 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 			sum,
 			context,
 			IntegerConstantPolicy.GlobalInitializer,
-			requirePublishedBinaryBindings: true);
+			requirePublishedBinaryBindings: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantUnsupported>(missing.Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 
@@ -167,7 +167,7 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 			sum,
 			context,
 			IntegerConstantPolicy.GlobalInitializer,
-			requirePublishedBinaryBindings: true);
+			requirePublishedBinaryBindings: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(published.Value).Value);
 	}
 

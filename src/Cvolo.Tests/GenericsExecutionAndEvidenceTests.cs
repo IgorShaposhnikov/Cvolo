@@ -43,7 +43,7 @@ public sealed class GenericsExecutionAndEvidenceTests : CompilerTestBase
 		var pair = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<U, int>"));
 		Assert.Same(nominal, pair.FindField("First")!.Type);
 		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, pair.FindField("Second")!.Type);
-		var function = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal)));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal));
 		var reference = Assert.IsType<PointerTypeSymbol>(Assert.Single(function.Parameters).Type);
 		Assert.Same(pair, reference.ReferencedType);
 	}

@@ -319,7 +319,7 @@ public sealed class PackageCallableIdentityTests
 				}
 			]
 		};
-		Assert.Single(valid.CreateCompilationUnits("Demo", "1.0.0"));
+		Assert.Single(valid.CreateCompilationUnits("Demo", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 
 		var unknownDefault = new PackageApiMetadata
 		{
@@ -340,7 +340,7 @@ public sealed class PackageCallableIdentityTests
 				}
 			]
 		};
-		var exception = Assert.Throws<PackageException>(() => unknownDefault.CreateCompilationUnits("Demo", "1.0.0"));
+		var exception = Assert.Throws<PackageException>(() => unknownDefault.CreateCompilationUnits("Demo", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 
 		var conflicting = new PackageApiMetadata
@@ -379,7 +379,7 @@ public sealed class PackageCallableIdentityTests
 				}
 			]
 		};
-		Assert.Throws<PackageException>(() => conflicting.CreateCompilationUnits("Demo", "1.0.0"));
+		Assert.Throws<PackageException>(() => conflicting.CreateCompilationUnits("Demo", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 	}
 
 	[Fact]

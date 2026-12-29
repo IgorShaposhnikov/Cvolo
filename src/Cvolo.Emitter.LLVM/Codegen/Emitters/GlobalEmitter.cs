@@ -1,4 +1,4 @@
-using Cvolo.Analysis;
+﻿using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
@@ -35,7 +35,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			// Cvolo bool values in the internal i1 representation. Imported foreign bool
 			// globals therefore use i8 storage and are bridged on loads/stores.
 			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
-				? codegen.Int8Type
+				? _codegen.Int8Type
 				: _codegen.Types.Lower(selected.Type);
 
 			if (!_codegen.PhysicalContracts.TryGetLayout(selected.Type, out var layout))
@@ -181,12 +181,12 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			throw new InvalidOperationException("Static tagged initializer requires the canonical Option None variant.");
 
 		var layout = _codegen.AggregateLayout.RequireUnionPlan(union);
-		var payload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)layout.PayloadExtent));
+		var payload = LLVMTypeRef.CreateArray(_codegen.Int8Type, checked((uint)layout.PayloadExtent));
 		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);
 		var fields = new List<LLVMValueRef>
 		{
 			LLVMValueRef.CreateConstNull(payload),
-			LLVMValueRef.CreateConstInt(codegen.Int8Type, checked((ulong)discriminator))
+			LLVMValueRef.CreateConstInt(_codegen.Int8Type, checked((ulong)discriminator))
 		};
 
 		if (layout.AlignmentCarrier is { } carrier)
@@ -255,7 +255,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			}
 		}
 
-		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		var pointerType = LLVMTypeRef.CreatePointer(_codegen.Int8Type, 0);
 
 		return LlvmContextTypes.ConstStruct(_codegen.LLVMContext, [thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
 	}

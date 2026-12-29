@@ -7,7 +7,7 @@ using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
 
-public sealed class PreparedDependencyTests(ITestOutputHelper output) : CompilerTestBase
+public sealed class PreparedDependencyTests : CompilerTestBase
 {
 	/// <summary>
 	/// A locally resolved call retains its selected transport independently

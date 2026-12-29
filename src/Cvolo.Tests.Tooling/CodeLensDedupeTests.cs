@@ -164,7 +164,7 @@ public sealed class CodeLensDedupeTests
 		{
 			var add = ReferenceLenses(x.Document).Where(lens => x.Document.Text.GetText(lens.Range) == "Add").ToList();
 
-			Assert.Equal(1, add.Count);
+			Assert.Single(add);
 			AssertNoDuplicateLenses(x.Document);
 		}
 	}

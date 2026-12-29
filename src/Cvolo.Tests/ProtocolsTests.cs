@@ -211,7 +211,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.True(contracts.ConformsToProtocol(owner, protocol));
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.member").Hits > before.Hits);
 
-		var key = Assert.Single(context.OverloadedFunctions.Keys.Where(key => key == "Point.Contains"));
+		var key = Assert.Single(context.OverloadedFunctions.Keys, key => key == "Point.Contains");
 		var original = context.OverloadedFunctions[key];
 		var selected = Assert.Single(original);
 		var incompatible = new Cvolo.Analysis.Symbols.FunctionSymbol(selected.Name, Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, selected.Parameters)
@@ -279,7 +279,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var contracts = new Cvolo.Analysis.Contracts.ContractService(context);
 		Assert.True(contracts.TryResolveProtocolEvidence(owner, protocol, out var evidence));
 		Assert.NotNull(evidence);
-		var selected = Assert.Single(evidence.Members.Where(member => member.Requirement.Name == "Contains"));
+		var selected = Assert.Single(evidence.Members, member => member.Requirement.Name == "Contains");
 		var bucket = context.OverloadedFunctions["Point.Contains"];
 		var original = Assert.Single(bucket);
 		Assert.Same(original, selected.Implementation);
@@ -292,7 +292,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 		};
 		context.OverloadedFunctions["Point.Contains"] = [replacement];
 		Assert.True(contracts.TryResolveProtocolEvidence(owner, protocol, out var updated));
-		Assert.Same(replacement, Assert.Single(updated!.Members.Where(member => member.Requirement.Name == "Contains")).Implementation);
+		Assert.Same(replacement, Assert.Single(updated!.Members, member => member.Requirement.Name == "Contains").Implementation);
 
 		context.OverloadedFunctions["Point.Contains"] = [original, replacement];
 		Assert.False(contracts.TryResolveProtocolEvidence(owner, protocol, out var ambiguous));
@@ -333,8 +333,8 @@ public sealed class ProtocolsTests : CompilerTestBase
 		}
 
 		var targets = context.MonomorphizedFunctionDecls.Where(declaration => generic.Contains(context.GetGeneratedFunctionSymbol(declaration)))
-			.Select(declaration => Assert.Single(context.Facts.Calls.Where(call => declaration.Body.Statements
-				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key)))).Value.Name)
+			.Select(declaration => Assert.Single(context.Facts.Calls, call => declaration.Body!.Statements
+				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key))).Value.Name)
 			.OrderBy(name => name, StringComparer.Ordinal).ToArray();
 		Assert.StartsWith("Alpha.", targets[0]);
 		Assert.StartsWith("Beta.", targets[1]);

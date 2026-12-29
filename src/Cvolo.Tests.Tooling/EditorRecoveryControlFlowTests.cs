@@ -75,7 +75,7 @@ public sealed class EditorRecoveryControlFlowTests
 	[InlineData("try {} catch {} finally {}")]
 	[InlineData("try {} catch {} finally\n{}")]
 	public void FinishedFinallyBlock_IsValid(string body) =>
-		Assert.Empty(Check(body).Where(Syntax));
+		Assert.DoesNotContain(Check(body), Syntax);
 
 	[Theory]
 	[InlineData("if (x == 0) {} else while (false) {}")]
@@ -83,5 +83,5 @@ public sealed class EditorRecoveryControlFlowTests
 	[InlineData("if (x == 0) {} else\n{}")]
 	[InlineData("try {} catch {}")]
 	public void ValidControlFlow_DoesNotGetInventedErrors(string body) =>
-		Assert.Empty(Check(body).Where(Syntax));
+		Assert.DoesNotContain(Check(body), Syntax);
 }

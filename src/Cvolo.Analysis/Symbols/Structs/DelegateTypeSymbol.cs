@@ -11,7 +11,15 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// two distinct declarations remain distinct types even with identical
 /// signatures, so identity must never reduce to signature shape.
 /// </summary>
-public sealed class DelegateTypeSymbol : TypeSymbol
+public sealed class DelegateTypeSymbol(
+	string name,
+	TypeSymbol returnType,
+	IReadOnlyList<ParameterSymbol> parameters,
+	IReadOnlyList<string> genericParameters,
+	IReadOnlyList<TypeSymbol> genericTypeArguments,
+	bool isNative,
+	string? callingConvention,
+	TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	/// <summary>
 	/// The ABI size of a safe delegate value: two native words.
@@ -23,8 +31,8 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// </summary>
 	private static readonly string[] ThunkContextPrefix = ["void*"];
 
-	private TypeSymbol _returnType;
-	private IReadOnlyList<ParameterSymbol> _parameters;
+	private TypeSymbol _returnType = returnType;
+	private IReadOnlyList<ParameterSymbol> _parameters = parameters;
 
 	/// <summary>
 	/// Dependent signatures read completed definition facts on demand. Publishing the type key
@@ -56,22 +64,22 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// <summary>
 	/// True for the 'unsafe "C"' native function-pointer family.
 	/// </summary>
-	public bool IsNative { get; }
+	public bool IsNative { get; } = isNative;
 
 	/// <summary>
 	/// Calling convention name for native delegates (e.g. "C"), else null.
 	/// </summary>
-	public string? CallingConvention { get; }
+	public string? CallingConvention { get; } = callingConvention;
 
 	/// <summary>
 	/// Generic parameter names for template declarations (empty for non-generic).
 	/// </summary>
-	public IReadOnlyList<string> GenericParameters { get; }
+	public IReadOnlyList<string> GenericParameters { get; } = genericParameters;
 
 	/// <summary>
 	/// Ordered bound arguments for a generic application; empty for a declaration.
 	/// </summary>
-	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; }
+	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; } = Array.AsReadOnly(genericTypeArguments.ToArray());
 
 	/// <summary>
 	/// True when this symbol is the uninstantiated generic template declaration.
@@ -90,27 +98,6 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 
 			return OpenApplication is null;
 		}
-	}
-
-	/// <summary>
-	/// Initializes a delegate signature and its generic application metadata.
-	/// </summary>
-	public DelegateTypeSymbol(
-		string name,
-		TypeSymbol returnType,
-		IReadOnlyList<ParameterSymbol> parameters,
-		IReadOnlyList<string> genericParameters,
-		IReadOnlyList<TypeSymbol> genericTypeArguments,
-		bool isNative,
-		string? callingConvention, TypeIdentity? identity = null)
-		: base(name, identity)
-	{
-		_returnType = returnType;
-		_parameters = parameters;
-		GenericParameters = genericParameters;
-		GenericTypeArguments = Array.AsReadOnly(genericTypeArguments.ToArray());
-		IsNative = isNative;
-		CallingConvention = callingConvention;
 	}
 
 	/// <summary>

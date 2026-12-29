@@ -34,7 +34,7 @@ public sealed class TargetAndTypeFactContractTests
 			"+",
 			new IntegerLiteralExpressionSyntax(default, 1, "nint"));
 		Assert.Null(BinaryExpressionBinder.BindNumericBuiltin(expression, TypeSymbol.NInt, TypeSymbol.NInt));
-		var result = ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(result.Value is ConstantUnsupported or ConstantDependent, $"Unexpected result {result.Value.GetType().Name}.");
 	}
 

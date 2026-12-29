@@ -32,7 +32,7 @@ public class SequenceAndIdentityTests
 	}
 
 	[Fact]
-	public void Parallel_producers_get_unique_gapless_sequences()
+	public async Task Parallel_producers_get_unique_gapless_sequences()
 	{
 		var clock = new FakeClock();
 		var observer = ObservabilityTestSupport.CreateObserver(
@@ -49,7 +49,7 @@ public class SequenceAndIdentityTests
 				observer.Emit(ObservabilityTestSupport.Event("invariant.evaluated", outcome: "success"));
 			}
 		})).ToArray();
-		Task.WaitAll(tasks);
+		await Task.WhenAll(tasks);
 
 		var drained = queue.DrainAll();
 		Assert.Equal(threads * perThread, drained.Count);

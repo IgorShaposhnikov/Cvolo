@@ -14,7 +14,7 @@ internal static class BodyReturnQueries
 {
 	private static readonly QueryDefinition<TerminalShape, bool> Returns = new(
 		"body.terminal-return",
-		(query, shape) => EvaluateShape(shape, branch => query.Require(Returns, branch)),
+		EvaluateTerminalReturn,
 		revisionIndependent: true);
 
 	// The key and reported diagnostic are built from immutable values, so a complete
@@ -90,6 +90,14 @@ internal static class BodyReturnQueries
 	private static bool EvaluateUncached(TerminalShape shape)
 	{
 		return EvaluateShape(shape, EvaluateUncached);
+	}
+
+	/// <summary>
+	/// Evaluates the cached terminal-return rule for a body shape.
+	/// </summary>
+	private static bool EvaluateTerminalReturn(QueryContext query, TerminalShape shape)
+	{
+		return EvaluateShape(shape, branch => query.Require(Returns, branch));
 	}
 
 	/// <summary>

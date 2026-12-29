@@ -149,16 +149,16 @@ public sealed class NumericConversionBindingTargetTests : NumericConversionTestB
 		first.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
 		var literal = new IntegerLiteralExpressionSyntax(default, 4294967295UL, "ulong");
 		var cast = new UnaryExpressionSyntax(default, "(nint)", literal);
-		var request = ConstantExpressionEvaluator.BindConstant(cast, first, IntegerConstantPolicy.NumericProbe);
+		var request = ConstantExpressionEvaluator.BindConstant(cast, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 
-		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(request, first).Value).Value);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(request, first, cancellation: TestContext.Current.CancellationToken).Value).Value);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
-		Assert.Throws<InvalidOperationException>(() => ConstantExpressionEvaluator.EvaluateBoundConstant(request, next));
+		Assert.Throws<InvalidOperationException>(() => ConstantExpressionEvaluator.EvaluateBoundConstant(request, next, cancellation: TestContext.Current.CancellationToken));
 
-		var rebound = ConstantExpressionEvaluator.BindConstant(cast, next, IntegerConstantPolicy.NumericProbe);
-		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(rebound, next).Value).Value);
+		var rebound = ConstantExpressionEvaluator.BindConstant(cast, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(rebound, next, cancellation: TestContext.Current.CancellationToken).Value).Value);
 	}
 
 	/// <summary>
@@ -236,7 +236,7 @@ public sealed class NumericConversionBindingTargetTests : NumericConversionTestB
 	{
 		var literal = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
 		var parameter = new Cvolo.Core.AST.Declarations.ParameterSyntax(default, "double", "value", defaultValue: literal);
-		var bound = Cvolo.Analysis.Constants.DefaultArgumentBinder.Bind(parameter, TypeSymbol.Double, new BindingContext());
+		var bound = Cvolo.Analysis.Constants.DefaultArgumentBinder.Bind(parameter, TypeSymbol.Double, new BindingContext(), cancellation: TestContext.Current.CancellationToken);
 		Assert.NotNull(bound);
 		Assert.Equal(Cvolo.Analysis.Symbols.BoundDefaultArgumentKind.Floating, bound.Kind);
 		Assert.Equal("double", bound.TypeName);

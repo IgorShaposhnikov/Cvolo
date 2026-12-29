@@ -667,6 +667,8 @@ public sealed class TypeLayoutViewTests
 			var editedLayout = edited.GetTypeLayoutAtPosition(documentId, At(editedSource, "Header"));
 			var editedBody = BindBody(edited, "Read");
 
+			Assert.NotNull(originalLayout);
+			Assert.NotNull(editedLayout);
 			Assert.True(editedLayout.Size > originalLayout.Size);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("layout").Computations > 0);
 			Assert.Equal(Cvolo.Analysis.BodyGraphStatus.Success, originalBody.Status);

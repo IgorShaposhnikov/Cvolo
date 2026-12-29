@@ -156,7 +156,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 		var compilation = binder.PrepareEmission(units, new HashSet<string>());
 		Assert.Contains(compilation.Signatures, signature => signature.IsExternalDeclaration && signature.EmissionName.Contains("Compute", StringComparison.Ordinal));
 		Assert.Contains(compilation.Globals, global => !global.DefinesStorage && global.QualifiedName.Contains("Shared", StringComparison.Ordinal));
-		var module = compilation.GetVerifiedModule();
+		var module = compilation.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(unused ? 0 : 1, module.DeferredSdkContracts.Count);
 		if (unused)
 		{
@@ -179,7 +179,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 			finalBinder.BindAndValidateImports(finalUnits);
 			Assert.False(finalBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, finalBinder.Diagnostics.Diagnostics));
 			finalUnits = finalBinder.LowerExecutableSources(finalUnits);
-			var finalModule = finalBinder.PrepareEmission(finalUnits).GetVerifiedModule();
+			var finalModule = finalBinder.PrepareEmission(finalUnits).GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 			// Exercise the persisted target envelope, not just the
 			// producer's in-memory requirement dictionary.
 			var target = new PackageApiTargetLayout
@@ -242,7 +242,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 				changedBinder.BindAndValidateImports(changedUnits);
 				Assert.False(changedBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, changedBinder.Diagnostics.Diagnostics));
 				changedUnits = changedBinder.LowerExecutableSources(changedUnits);
-				var changedModule = changedBinder.PrepareEmission(changedUnits).GetVerifiedModule();
+				var changedModule = changedBinder.PrepareEmission(changedUnits).GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 				Assert.Throws<InvalidOperationException>(() => changedModule.ValidateSdkContracts(requirements));
 			}
 
@@ -252,7 +252,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 				new Dictionary<string, string> { [requirement.Key + "missing"] = requirement.Value }));
 		}
 
-		var ir = generator.Emit(module, projectFile);
+		var ir = generator.Emit(module, projectFile, cancellationToken: TestContext.Current.CancellationToken);
 		if (unused)
 		{
 			Assert.DoesNotContain("DeferredApi.Compute", ir);
@@ -270,7 +270,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
 		sdkFile.Origin = SourceOrigin.Package;
-		Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -286,7 +286,7 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 	{
 		using var generator = new CodeGenerator("verified-logical-struct", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
 
@@ -313,8 +313,8 @@ public sealed class MirScalarEmissionDefaultsAndAdmissionTests : MirScalarEmissi
 				throw new ArgumentOutOfRangeException(nameof(mutation));
 		}
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 

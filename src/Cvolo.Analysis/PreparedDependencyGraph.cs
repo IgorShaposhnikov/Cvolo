@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis;
@@ -329,7 +330,7 @@ internal sealed class PreparedDependencyGraph
 	internal static ImmutableArray<PreparedDependencyRoot> CaptureRoots(ImmutableArray<PreparedFunctionBody> definitions,
 		ImmutableArray<PreparedBodyEntry> inventory)
 	{
-		var entries = inventory.ToDictionary(entry => entry.Declaration, ReferenceEqualityComparer.Instance);
+		var entries = inventory.ToDictionary<PreparedBodyEntry, SyntaxNode>(entry => entry.Declaration, ReferenceEqualityComparer.Instance);
 
 		return definitions
 			.Select(CreateRoot)

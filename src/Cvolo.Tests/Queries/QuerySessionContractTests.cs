@@ -36,8 +36,8 @@ public sealed partial class QuerySessionContractTests
 		Assert.True(session.CapturedInputs.TryRead(CompilationSession.ModuleClosureKey, out var originalClosure));
 		Assert.True(session.CapturedInputs.TryRead(CompilationSession.SourceKeysKey, out var originalSourceKeys));
 		Assert.True(session.CapturedInputs.TryRead(CompilationSession.PackageKeysKey, out var originalPackageKeys));
-		var packageKeyNames = (ImmutableArray<string>)originalPackageKeys.Value;
-		var sourceKeyNames = (ImmutableArray<string>)originalSourceKeys.Value;
+		var packageKeyNames = (ImmutableArray<string>)originalPackageKeys.Value!;
+		var sourceKeyNames = (ImmutableArray<string>)originalSourceKeys.Value!;
 		Assert.Contains(CompilationSession.PackageKeyName(packages[0], 0), packageKeyNames);
 		Assert.Equal(sources.Length, sourceKeyNames.Length);
 		Assert.Contains(sourceKeyNames, key => key.StartsWith($"{CompilationSession.SourceKey.Name}:", StringComparison.Ordinal));

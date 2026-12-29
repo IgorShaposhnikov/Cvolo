@@ -110,13 +110,13 @@ public sealed class NumericConversionConstantValidationTests : NumericConversion
 		var otherValue = new IntegerConstant(TypeSymbol.ULong, new BigInteger(2), 64);
 		var otherType = new IntegerConstant(TypeSymbol.Long, BigInteger.One, 64);
 
-		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, first, context, default).Value).Value);
-		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, sameValue, context, default).Value).Value);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, first, context, TestContext.Current.CancellationToken).Value).Value);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, sameValue, context, TestContext.Current.CancellationToken).Value).Value);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Hits);
 
-		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, otherValue, context, default).Value).Value);
-		Assert.IsType<ConstantUnsupported>(ConstantOperationQueries.EvaluateUnary(cast, otherType, context, default).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, otherValue, context, TestContext.Current.CancellationToken).Value).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationQueries.EvaluateUnary(cast, otherType, context, TestContext.Current.CancellationToken).Value);
 		Assert.Equal(3L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
 	}
 
@@ -140,18 +140,18 @@ public sealed class NumericConversionConstantValidationTests : NumericConversion
 		Assert.Throws<OperationCanceledException>(() => new StaticInitializerPlanner(context, cancellation.Token).Build(TypeSymbol.Int, literal));
 		Assert.Throws<OperationCanceledException>(() => new PackageApiMetadata().CreateCompilationUnits("P", "1.0.0", cancellation: cancellation.Token));
 
-		Assert.Null(context.TryEvaluateArrayExtent("int[]", "not-a-number", null));
-		Assert.Equal(4L, context.TryEvaluateArrayExtent("int[4]", "4", null));
+		Assert.Null(context.TryEvaluateArrayExtent("int[]", "not-a-number", null, cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(4L, context.TryEvaluateArrayExtent("int[4]", "4", null, cancellation: TestContext.Current.CancellationToken));
 
 		var deep = DeepUnary(512);
 		Assert.Null(DefaultArgumentBinder.Bind(
-			new ParameterSyntax(default, "int", "value", defaultValue: deep), TypeSymbol.Int, context));
+			new ParameterSyntax(default, "int", "value", defaultValue: deep), TypeSymbol.Int, context, cancellation: TestContext.Current.CancellationToken));
 		Assert.Null(new StaticInitializerPlanner(context).Build(TypeSymbol.Int, deep));
 
 		var budgetSnapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(1, 100));
 		var budgetContext = new BindingContext(budgetSnapshot);
 		var exhaustedLayout = ConstantExpressionEvaluator.EvaluateLayout(
-			new SizeofExpressionSyntax(default, "int"), budgetContext, TypeSymbol.Int);
+			new SizeofExpressionSyntax(default, "int"), budgetContext, TypeSymbol.Int, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantResourceLimit>(exhaustedLayout.Value);
 	}
 

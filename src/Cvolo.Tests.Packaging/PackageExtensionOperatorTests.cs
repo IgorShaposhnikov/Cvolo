@@ -34,8 +34,7 @@ public sealed class PackageExtensionOperatorTests : IDisposable
 
 		var extension = Assert.Single(
 			templateUnit.NamespaceDeclaration!.Members
-				.OfType<ExtensionDeclarationSyntax>()
-				.Where(declaration => declaration.ExtendedTypeName == "Vec2"));
+				.OfType<ExtensionDeclarationSyntax>(), declaration => declaration.ExtendedTypeName == "Vec2");
 
 		// The operator comes back as an operator declaration, not as a free function named `+`:
 		// the spelling is what the consumer's expression resolves through.

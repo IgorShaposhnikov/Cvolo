@@ -32,7 +32,7 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("ownership-pass-gate", new TargetLayout());
 		var (context, executable, _) = Prepare("struct Pair { int X; int Y; }\nint Compute(int value) { var Pair first(X: value, Y: 2); var Pair second(X: 3, Y: 4); refvar cursor = refvar first; cursor = refvar second; return cursor.X; }\nint main() { return Compute(1); }\n", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var facts = context.Facts;
 		Assert.True(facts.IsFrozen);
 		var frozenFailure = Assert.Throws<InvalidOperationException>(() => context.FactsWriter);
@@ -62,13 +62,13 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		AssertFrozenFactsWithoutResolvedMaps(context);
 
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.All(module.Plan.Bodies, body =>
 		{
 			Assert.Equal(MirGraphState.Verified, body.Graph.GraphState);
 			Assert.NotNull(body.EffectRevision);
 		});
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 	}
@@ -102,7 +102,7 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var body = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.Equal(MirOwnershipFlowFacts.SemanticPolicyRevision, facts.PolicyRevision);
@@ -121,17 +121,17 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var body = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 
 		var reElaborated = new MirCleanupElaboration(body).Elaborate() with { GraphState = MirGraphState.Verified };
 		Assert.False(facts!.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		var refreshed = MirOwnershipFlowFacts.Capture(reElaborated);
+		var refreshed = MirOwnershipFlowFacts.Capture(reElaborated, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(refreshed);
 		Assert.NotSame(facts.Revision, refreshed!.Revision);
 		Assert.True(refreshed.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.False(facts.Matches(reElaborated, "other.ownership-flow-policy"));
-		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }));
+		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -193,7 +193,7 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 			Assert.NotEmpty(body.CleanupFacts.Plans);
 			Assert.All(body.CleanupFacts.Plans.Values, plan => Assert.True(plan.IsFor(body, plan.Edge)));
 			Assert.True(MirCleanupPlanner.Validate(body, body.CleanupFacts, out var failure), failure);
-			var facts = MirOwnershipFlowFacts.Capture(body);
+			var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 			Assert.NotNull(facts);
 			Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 			Assert.True(revisions.Add(body.Revision));

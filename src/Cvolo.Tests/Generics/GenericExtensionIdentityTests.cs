@@ -26,8 +26,8 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 
 		Assert.Single(context.GetGenericExtensionMethodTemplates(owner, unit, "Scale"));
 		Assert.Empty(context.GetGenericExtensionMethodTemplates(sameSpelling, unit, "Scale"));
-		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name.StartsWith("ScaleBox.Scale<", StringComparison.Ordinal)));
-		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name.StartsWith("OtherBox.Scale<", StringComparison.Ordinal)));
+		Assert.Single(context.MonomorphizedFunctions.Keys, name => name.StartsWith("ScaleBox.Scale<", StringComparison.Ordinal));
+		Assert.Single(context.MonomorphizedFunctions.Keys, name => name.StartsWith("OtherBox.Scale<", StringComparison.Ordinal));
 	}
 
 	/// <summary>
@@ -55,7 +55,7 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Generics/Templates/GenericMemberCandidateRanking.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name.StartsWith("Box.Read<int>", StringComparison.Ordinal)));
+		Assert.Single(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Box.Read<int>", StringComparison.Ordinal));
 	}
 
 	/// <summary>
@@ -101,7 +101,7 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 	{
 		var (units, context) = AnalyzeProject("Generics/Templates/GenericMemberCandidateRanking.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var original = units.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+		var original = units!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
 			.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
 			.SelectMany(extension => extension.Methods)
 			.Single(method => method.Name == "Read" && method.GenericParameters.Count == 0);

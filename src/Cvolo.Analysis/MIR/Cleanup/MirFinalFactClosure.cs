@@ -622,14 +622,19 @@ internal static class MirFinalFactProducer
 	/// </summary>
 	private static void Add(List<MirAnalysisFactRecord> records, MirBody graph, MirFactDomain domain, string key, string value)
 	{
+		if (graph.BodyInstanceId is not { } instance)
+		{
+			throw new InvalidOperationException("Final fact closure requires a captured body instance.");
+		}
+
 		var revisionIdentity = graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
-		var digestInput = revisionIdentity + "|" + graph.BodyInstanceId + "|" + FinalPolicyRevision + "|" + domain + "|" + key + "|" + value;
+		var digestInput = revisionIdentity + "|" + instance + "|" + FinalPolicyRevision + "|" + domain + "|" + key + "|" + value;
 		var digest = VerifiedPublicationBoundary.Hash(digestInput);
 		records.Add(new MirAnalysisFactRecord(
 			$"{domain}:{key}",
 			domain,
 			graph.Revision,
-			graph.BodyInstanceId,
+			instance,
 			FinalPolicyRevision,
 			$"dependency:{domain}:{key}",
 			value,

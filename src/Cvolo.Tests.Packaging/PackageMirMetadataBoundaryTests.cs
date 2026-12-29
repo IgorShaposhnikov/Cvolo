@@ -146,7 +146,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 
 		var (_, executable) = PrepareConsumer(api, "MetadataOnlyApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), artifact: null, registerImplementation: false);
-		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 
 		Assert.Contains("validated import boundaries", exception.Message, StringComparison.OrdinalIgnoreCase);
 	}
@@ -174,7 +174,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "StrippedApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), loaded.Artifact, registerImplementation: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Single(module.Plan.Bodies);
 	}
 
@@ -186,7 +186,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var loaded = LoadPackage(package, "EffectsApi");
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "EffectsApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/ConsumerCompare.cvl"), loaded.Artifact, registerImplementation: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		var imported = Assert.Single(module.Boundaries.ImportedCallables.Values);
 		Assert.NotNull(imported.Authorization);
@@ -786,7 +786,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Single(loaded.Artifact.ApiMetadata.TargetLayouts[0].VerifiedEffectSummaries!);
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "SummaryProofApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), artifact: null, registerImplementation: false);
-		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Contains("validated import boundaries", exception.Message, StringComparison.OrdinalIgnoreCase);
 	}
 
@@ -799,7 +799,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var loaded = LoadPackage(package, "DefaultParityApi");
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "DefaultParityApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/DefaultParityConsumer.cvl"), loaded.Artifact, registerImplementation: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Single(module.Plan.Bodies);
 		Assert.Contains(module.Boundaries.ImportedCallables.Values,
 			imported => imported.Authorization is { Input.PackageId: "DefaultParityApi" });
@@ -813,7 +813,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var package = PackLibrary("PrivateScopeApi", source, requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var api = PackageApiMetadata.Read(archive);
-		var packageUnits = api.CreateCompilationUnits("PrivateScopeApi", "1.0.0", skipGenericTemplates: true);
+		var packageUnits = api.CreateCompilationUnits("PrivateScopeApi", "1.0.0", skipGenericTemplates: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain(packageUnits.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members),
 			member => member is FunctionDeclarationSyntax { Name: "ReadChoice" });
 		var template = Assert.Single(PackageTemplateSource.Read(archive, "PrivateScopeApi", "1.0.0"));
@@ -912,8 +912,8 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 			TestCases.ReadText("RuntimeHooks/BoundaryMainConsumer.cvl"), mixedLoaded.Artifact, registerImplementation: true);
 		var (_, strippedExecutable) = PrepareConsumer(strippedLoaded.Artifact.ApiMetadata, "SharedStrippedApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/BoundaryMainConsumer.cvl"), strippedLoaded.Artifact, registerImplementation: true);
-		var mixedModule = mixedExecutable.GetVerifiedModule();
-		var strippedModule = strippedExecutable.GetVerifiedModule();
+		var mixedModule = mixedExecutable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
+		var strippedModule = strippedExecutable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Single(mixedModule.Plan.Bodies);
 		Assert.Single(strippedModule.Plan.Bodies);
 		Assert.Equal(mixedLoaded.Artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size),
@@ -996,7 +996,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "ConsumerDigestApi", "1.0.0",
 			TestCases.ReadText("RuntimeHooks/ConsumerCompare.cvl"), loaded.Artifact, registerImplementation: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var local = Assert.Single(module.Plan.Bodies);
 		Assert.NotNull(local.EffectRevision);
 		Assert.True(local.EffectRevision!.Matches(local.Graph));

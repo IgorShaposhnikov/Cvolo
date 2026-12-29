@@ -51,7 +51,7 @@ public sealed class MirValueLivenessTests : CompilerTestBase
 			[second] = [new MirFlowTransition(third, loopEdge)],
 			[third] = [new MirFlowTransition(second, backedge)]
 		};
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Same(body.Revision, result.Revision);
 		Assert.Empty(result.Incoming[first]);
@@ -92,7 +92,7 @@ public sealed class MirValueLivenessTests : CompilerTestBase
 			[first] = [new MirFlowTransition(second, edge)],
 			[second] = []
 		};
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(source, result.Before(first, 1));
 		Assert.DoesNotContain(parameter, result.Before(first, 1));
 		Assert.Empty(result.Incoming[second]);
@@ -143,7 +143,7 @@ public sealed class MirValueLivenessTests : CompilerTestBase
 			[firstContinuation] = [],
 			[secondContinuation] = []
 		};
-		var result = MirValueLiveness.Analyze(body, transitions);
+		var result = MirValueLiveness.Analyze(body, transitions, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(firstValue, Assert.Single(result.Incoming[firstAction]));
 		Assert.Equal(secondValue, Assert.Single(result.Incoming[secondAction]));

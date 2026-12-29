@@ -72,7 +72,7 @@ public sealed class FlowDomainPropertyTests
 				domain,
 				graph,
 				new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(0) },
-				(node, state) => state.Add(node));
+				(node, state) => state.Add(node), cancellationToken: TestContext.Current.CancellationToken);
 			Assert.True(solve.Success);
 
 			var expected = new Dictionary<int, ImmutableHashSet<int>>();
@@ -133,7 +133,7 @@ public sealed class FlowDomainPropertyTests
 			domain,
 			graph,
 			new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(0) },
-			(node, state) => state.Add(node));
+			(node, state) => state.Add(node), cancellationToken: TestContext.Current.CancellationToken);
 		Assert.True(solve.Success);
 
 		var oracle = Enumerable.Range(0, 4).ToDictionary(node => node, _ => ImmutableHashSet<int>.Empty);

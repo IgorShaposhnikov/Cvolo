@@ -147,10 +147,11 @@ public sealed class ClassLibraryTests : CompilerTestBase
 			""";
 
 		var unit = new AntlrSyntaxParser().Parse(new CompilationContext(source, "roundtrip.cvl"));
+		Assert.NotNull(unit);
 		var serialized = PackageApiMetadata.FromCompilationUnits(new[] { unit }).Serialize();
 		var rehydrated = JsonSerializer.Deserialize<PackageApiMetadata>(serialized)!;
 
-		Assert.Single(rehydrated.Units.SelectMany(u => u.Structs).Where(s => s.Name == "Box"));
+		Assert.Single(rehydrated.Units.SelectMany(u => u.Structs), s => s.Name == "Box");
 		var box = rehydrated.Units.SelectMany(u => u.Structs).Single(s => s.Name == "Box");
 		Assert.Equal(new[] { "T" }, box.GenericParameters);
 		Assert.Equal(new List<string> { "IFoo" }, box.GenericParameterConstraints["T"]);
@@ -164,7 +165,7 @@ public sealed class ClassLibraryTests : CompilerTestBase
 		Assert.Equal(new List<string> { "IFoo" }, probe.GenericParameterConstraints["T"]);
 
 		// The rehydrated declarations carry the same generic parameters and constraints.
-		var rebuild = rehydrated.CreateCompilationUnits("pkg", "1.0.0");
+		var rebuild = rehydrated.CreateCompilationUnits("pkg", "1.0.0", cancellation: TestContext.Current.CancellationToken);
 		var boxDecl = rebuild
 			.SelectMany(u => (u.NamespaceDeclaration?.Members ?? u.Members).OfType<StructDeclarationSyntax>())
 			.Single(s => s.Name == "Box");

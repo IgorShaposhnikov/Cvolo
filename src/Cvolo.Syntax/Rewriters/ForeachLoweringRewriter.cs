@@ -23,63 +23,48 @@ namespace Cvolo.Syntax.Rewriters;
 /// foreach node itself are rebuilt. The small index-loop binary nodes synthesized by this pass are new
 /// by definition and are registered through the supplied callback before code generation.
 /// </remarks>
-public sealed class ForeachLoweringRewriter : AstRewriterBase
+public sealed class ForeachLoweringRewriter(
+	Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null,
+	Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null,
+	Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null,
+	Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null,
+	Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null,
+	Action<SyntaxNode, SyntaxNode>? recordExecutionDeclaration = null) : AstRewriterBase
 {
 	/// <summary>
 	/// Callback that registers each synthesized index-loop binary node with the semantic layer.
 	/// </summary>
-	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary;
+	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary = registerSynthesizedBinary;
 
 	/// <summary>
 	/// Callback that transfers callable binding to a rebuilt function declaration.
 	/// </summary>
-	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding;
+	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding = transferCallableBinding;
 
 	/// <summary>
 	/// Callback that transfers constructor binding to a rebuilt constructor declaration.
 	/// </summary>
-	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding;
+	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding = transferConstructorBinding;
 
 	/// <summary>
 	/// Callback that resolves the executable form of a try statement, when available.
 	/// </summary>
-	private readonly Func<TryStatementSyntax, BlockStatementSyntax?>? _getExecutableTry;
+	private readonly Func<TryStatementSyntax, BlockStatementSyntax?>? _getExecutableTry = getExecutableTry;
 
 	/// <summary>
 	/// Callback that resolves executable statements for a catch seam statement, when available.
 	/// </summary>
-	private readonly Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? _getExecutableCatchStatements;
+	private readonly Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? _getExecutableCatchStatements = getExecutableCatchStatements;
 
 	/// <summary>
 	/// Callback that records a rebuilt declaration's execution origin.
 	/// </summary>
-	private readonly Action<SyntaxNode, SyntaxNode>? _recordExecutionDeclaration;
+	private readonly Action<SyntaxNode, SyntaxNode>? _recordExecutionDeclaration = recordExecutionDeclaration;
 
 	/// <summary>
 	/// Counter used to give lowered foreach temporaries unique names.
 	/// </summary>
 	private int _counter;
-
-	/// <summary>
-	/// Creates the post-binding foreach lowering. The optional callback is invoked for every binary
-	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
-	/// LLVM emission consumes the rewritten tree.
-	/// </summary>
-	public ForeachLoweringRewriter(
-		Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null,
-		Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null,
-		Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null,
-		Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null,
-		Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null,
-		Action<SyntaxNode, SyntaxNode>? recordExecutionDeclaration = null)
-	{
-		_registerSynthesizedBinary = registerSynthesizedBinary;
-		_transferCallableBinding = transferCallableBinding;
-		_transferConstructorBinding = transferConstructorBinding;
-		_getExecutableTry = getExecutableTry;
-		_getExecutableCatchStatements = getExecutableCatchStatements;
-		_recordExecutionDeclaration = recordExecutionDeclaration;
-	}
 
 	/// <summary>
 	/// Lowers eligible foreach loops and rewrites containers while preserving bound

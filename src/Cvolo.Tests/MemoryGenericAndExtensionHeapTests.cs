@@ -143,7 +143,7 @@ public sealed class MemoryGenericAndExtensionHeapTests : MemoryTestBase
 	{
 		var (units, context) = AnalyzeProject("Memory/ExtensionHeapReturnCleanup.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(units.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+		var declaration = Assert.Single(units!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
 			.OfType<ExtensionDeclarationSyntax>().SelectMany(extension => extension.Methods), method => method.Name.TrimStart('.') == name);
 		var symbol = context.FindDeclaredExtensionSymbol(declaration);
 		Assert.NotNull(symbol);

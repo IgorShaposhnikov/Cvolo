@@ -82,7 +82,7 @@ public class ObserverFailureSafetyTests
 			}
 		});
 		thread.Start();
-		Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "lock must not be held by a failed observer");
+		Assert.True(entered.Wait(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken), "lock must not be held by a failed observer");
 		thread.Join();
 	}
 

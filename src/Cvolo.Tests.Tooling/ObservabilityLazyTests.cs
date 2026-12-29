@@ -97,7 +97,7 @@ public sealed class ObservabilityLazyTests
 	}
 
 	[Fact]
-	public void Consumer_blocked_on_in_flight_computation_reports_waited_for_existing()
+	public async Task Consumer_blocked_on_in_flight_computation_reports_waited_for_existing()
 	{
 		var (observer, queue) = CreateDetailedObserver();
 		var factoryEntered = new ManualResetEventSlim();
@@ -115,7 +115,7 @@ public sealed class ObservabilityLazyTests
 
 		var winner = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
 			TaskCreationOptions.LongRunning, TaskScheduler.Default);
-		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10)), "winner must enter the factory");
+		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10), cancellationToken: TestContext.Current.CancellationToken), "winner must enter the factory");
 
 		// The winner is mid-computation; this consumer must classify as blocked-on-existing.
 		var blocked = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
@@ -128,9 +128,9 @@ public sealed class ObservabilityLazyTests
 		}
 
 		releaseFactory.Set();
-		Task.WaitAll([winner, blocked]);
-		Assert.Equal(7, winner.Result);
-		Assert.Equal(7, blocked.Result);
+		await Task.WhenAll(winner, blocked);
+		Assert.Equal(7, await winner);
+		Assert.Equal(7, await blocked);
 
 		var events = Drain(queue);
 		Assert.Contains(events, e => e.Event.Event == "lazy.started_by_consumer");

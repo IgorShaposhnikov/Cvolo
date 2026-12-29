@@ -243,45 +243,25 @@ public enum BinaryBindingErrorKind
 /// Canonical semantic operation for one <see cref="BinaryExpressionSyntax"/>. The descriptor owns
 /// operand types, conversions, selected builtin/user-defined operation, and final result type.
 /// </summary>
-public sealed class ResolvedBinaryExpression
+public sealed class ResolvedBinaryExpression(
+	BinaryExpressionSyntax syntax,
+	BinaryBindingState state,
+	TypeSymbol? leftType,
+	TypeSymbol? rightType,
+	BinaryOperandConversion? leftConversion,
+	BinaryOperandConversion? rightConversion,
+	TypeSymbol? operationType,
+	TypeSymbol? resultType,
+	BuiltinBinaryOperatorKind builtinOperatorKind,
+	FunctionSymbol? operatorOverload = null,
+	bool useUnsignedIntegerSemantics = false,
+	BinaryBindingErrorKind errorKind = BinaryBindingErrorKind.None,
+	TypeSymbol? errorOwnerType = null)
 {
-	/// <summary>
-	/// Creates a descriptor from the resolved operand, conversion, and operation facts.
-	/// </summary>
-	public ResolvedBinaryExpression(
-		BinaryExpressionSyntax syntax,
-		BinaryBindingState state,
-		TypeSymbol? leftType,
-		TypeSymbol? rightType,
-		BinaryOperandConversion? leftConversion,
-		BinaryOperandConversion? rightConversion,
-		TypeSymbol? operationType,
-		TypeSymbol? resultType,
-		BuiltinBinaryOperatorKind builtinOperatorKind,
-		FunctionSymbol? operatorOverload = null,
-		bool useUnsignedIntegerSemantics = false,
-		BinaryBindingErrorKind errorKind = BinaryBindingErrorKind.None,
-		TypeSymbol? errorOwnerType = null)
-	{
-		Syntax = syntax;
-		State = state;
-		LeftType = leftType;
-		RightType = rightType;
-		LeftConversion = leftConversion;
-		RightConversion = rightConversion;
-		OperationType = operationType;
-		ResultType = resultType;
-		BuiltinOperatorKind = builtinOperatorKind;
-		OperatorOverload = operatorOverload;
-		UseUnsignedIntegerSemantics = useUnsignedIntegerSemantics;
-		ErrorKind = errorKind;
-		ErrorOwnerType = errorOwnerType;
-	}
-
 	/// <summary>
 	/// The binary-expression syntax this descriptor was resolved from.
 	/// </summary>
-	public BinaryExpressionSyntax Syntax { get; }
+	public BinaryExpressionSyntax Syntax { get; } = syntax;
 
 	/// <summary>
 	/// The operator text written in the source expression.
@@ -294,62 +274,62 @@ public sealed class ResolvedBinaryExpression
 	/// <summary>
 	/// Whether binding succeeded or recorded an error.
 	/// </summary>
-	public BinaryBindingState State { get; }
+	public BinaryBindingState State { get; } = state;
 
 	/// <summary>
 	/// The resolved left operand type, or <see langword="null"/> when unknown.
 	/// </summary>
-	public TypeSymbol? LeftType { get; }
+	public TypeSymbol? LeftType { get; } = leftType;
 
 	/// <summary>
 	/// The resolved right operand type, or <see langword="null"/> when unknown.
 	/// </summary>
-	public TypeSymbol? RightType { get; }
+	public TypeSymbol? RightType { get; } = rightType;
 
 	/// <summary>
 	/// The conversion selected for the left operand, when one is needed.
 	/// </summary>
-	public BinaryOperandConversion? LeftConversion { get; }
+	public BinaryOperandConversion? LeftConversion { get; } = leftConversion;
 
 	/// <summary>
 	/// The conversion selected for the right operand, when one is needed.
 	/// </summary>
-	public BinaryOperandConversion? RightConversion { get; }
+	public BinaryOperandConversion? RightConversion { get; } = rightConversion;
 
 	/// <summary>
 	/// The common operation type used by the selected operator.
 	/// </summary>
-	public TypeSymbol? OperationType { get; }
+	public TypeSymbol? OperationType { get; } = operationType;
 
 	/// <summary>
 	/// The final result type of the expression.
 	/// </summary>
-	public TypeSymbol? ResultType { get; }
+	public TypeSymbol? ResultType { get; } = resultType;
 
 	/// <summary>
 	/// The selected builtin operator kind, or none for user-defined or failed operations.
 	/// </summary>
-	public BuiltinBinaryOperatorKind BuiltinOperatorKind { get; }
+	public BuiltinBinaryOperatorKind BuiltinOperatorKind { get; } = builtinOperatorKind;
 
 	/// <summary>
 	/// The selected user-defined operator function, when one was chosen.
 	/// </summary>
-	public FunctionSymbol? OperatorOverload { get; }
+	public FunctionSymbol? OperatorOverload { get; } = operatorOverload;
 
 	/// <summary>
 	/// True when the integer operation uses unsigned semantics.
 	/// </summary>
-	public bool UseUnsignedIntegerSemantics { get; }
+	public bool UseUnsignedIntegerSemantics { get; } = useUnsignedIntegerSemantics;
 
 	/// <summary>
 	/// The binding error classification, or none when binding succeeded.
 	/// </summary>
-	public BinaryBindingErrorKind ErrorKind { get; }
+	public BinaryBindingErrorKind ErrorKind { get; } = errorKind;
 
 	/// <summary>
 	/// The operand type that declares a matching operator overload when no overload matched.
 	/// </summary>
-	public TypeSymbol? ErrorOwnerType { get; }
+	public TypeSymbol? ErrorOwnerType { get; } = errorOwnerType;
 
 	/// <summary>
 	/// True when a user-defined operator overload was selected instead of a builtin operation.

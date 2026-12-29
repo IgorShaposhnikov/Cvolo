@@ -238,7 +238,7 @@ public sealed class SemanticTokenTests
 		using (x.Fixture)
 		{
 			var declarations = x.Document.GetSemanticTokens().Where(t => t.Modifiers.HasFlag(SemanticTokenModifiers.Declaration)).ToList();
-			ToolingSymbolKind KindOf(string text) => Assert.Single(declarations.Where(t => x.Document.Text.GetText(t.Span) == text)).Kind;
+			ToolingSymbolKind KindOf(string text) => Assert.Single(declarations, t => x.Document.Text.GetText(t.Span) == text).Kind;
 
 			Assert.Equal(ToolingSymbolKind.Struct, KindOf("PointX"));
 			Assert.Equal(ToolingSymbolKind.Field, KindOf("fieldY"));

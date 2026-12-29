@@ -548,7 +548,7 @@ public sealed class MirResultTests : CompilerTestBase
 		var store = Assert.Single(join.Instructions.OfType<MirStore>());
 		Assert.Equal(new MirValueId(join.Id, 0), store.Value);
 		Assert.Equal(assignment.Origin, store.Origin);
-		Assert.Empty(err.Instructions.OfType<MirStore>().Where(item => item.Origin == assignment.Origin));
+		Assert.DoesNotContain(err.Instructions.OfType<MirStore>(), item => item.Origin == assignment.Origin);
 	}
 
 	/// <summary>

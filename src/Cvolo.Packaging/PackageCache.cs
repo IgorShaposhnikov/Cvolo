@@ -5,27 +5,18 @@ namespace Cvolo.Packaging;
 /// <summary>
 /// Locates and stores extracted packages and the machine signing key under a single cache root.
 /// </summary>
-public sealed class PackageCache
+/// <param name="rootPath">
+/// The cache root directory, or <see langword="null"/> to use the default user profile root.
+/// </param>
+public sealed class PackageCache(string? rootPath = null)
 {
 	/// <summary>
 	/// The absolute directory that contains the package and key subdirectories.
 	/// </summary>
-	public string RootPath { get; }
-
-	/// <summary>
-	/// Creates a cache rooted at the supplied path, or under the user's profile when no
-	/// explicit root is provided.
-	/// </summary>
-	/// <param name="rootPath">
-	/// The cache root directory, or <see langword="null"/> to use the default user profile root.
-	/// </param>
-	public PackageCache(string? rootPath = null)
-	{
-		RootPath = Path.GetFullPath(
-			rootPath ?? Path.Combine(
-				Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-				".cvolo"));
-	}
+	public string RootPath { get; } = Path.GetFullPath(
+		rootPath ?? Path.Combine(
+			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+			".cvolo"));
 
 	/// <summary>
 	/// Resolves the extraction directory for a validated package identity.

@@ -33,12 +33,12 @@ public sealed class MirFinalProofRevisionTests : CompilerTestBase
 	public void PostElaborationOwnershipReanalysisExists()
 	{
 		var (_, graph, _) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
-		var oldFlow = MirOwnershipFlowFacts.Capture(graph)!;
+		var oldFlow = MirOwnershipFlowFacts.Capture(graph, cancellationToken: TestContext.Current.CancellationToken)!;
 		var elaborated = new MirCleanupElaboration(graph).Elaborate() with { GraphState = MirGraphState.Verified };
 		elaborated = elaborated with { CleanupFacts = MirCleanupPlanner.Build(elaborated) };
 		Assert.NotNull(elaborated.CleanupFacts);
 		Assert.False(oldFlow.Matches(elaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		var fresh = MirOwnershipFlowFacts.Capture(elaborated);
+		var fresh = MirOwnershipFlowFacts.Capture(elaborated, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(fresh);
 		Assert.NotSame(oldFlow.Revision, fresh!.Revision);
 		Assert.True(fresh.Matches(elaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));

@@ -4,20 +4,14 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Tests.Observability;
 
 /// <summary>Deterministic fake monotonic/wall clock (OBS-CORE-006).</summary>
-public sealed class FakeClock : IObservabilityClock
+public sealed class FakeClock(long frequency = 1_000_000, string? clockId = null) : IObservabilityClock
 {
 	private long _timestamp;
 	private long _utcTicks = new DateTime(2026, 10, 20, 12, 0, 0, DateTimeKind.Utc).Ticks;
 
-	public FakeClock(long frequency = 1_000_000, string? clockId = null)
-	{
-		Frequency = frequency;
-		ClockId = clockId ?? "clock-fake";
-	}
+	public string ClockId { get; } = clockId ?? "clock-fake";
 
-	public string ClockId { get; }
-
-	public long Frequency { get; }
+	public long Frequency { get; } = frequency;
 
 	public long Timestamp => _timestamp;
 

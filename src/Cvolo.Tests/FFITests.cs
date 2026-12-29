@@ -50,7 +50,7 @@ public sealed class FFITests : CompilerTestBase
 		var (ast, context) = AnalyzeProject("FFI/ValidExternBlock.cvl");
 
 		Assert.NotNull(ast);
-		Assert.Empty(context.Diagnostics.Diagnostics.Where(d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error));
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error);
 	}
 
 	[Fact]
@@ -59,7 +59,7 @@ public sealed class FFITests : CompilerTestBase
 		var (ast, context) = AnalyzeProject("FFI/ImportNameOverride.cvl");
 
 		Assert.NotNull(ast);
-		Assert.Empty(context.Diagnostics.Diagnostics.Where(d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error));
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error);
 
 		var initSymbol = context.Globals.Lookup("Init") as FunctionSymbol;
 		Assert.NotNull(initSymbol);
@@ -85,7 +85,7 @@ public sealed class FFITests : CompilerTestBase
 		var (ast, context) = AnalyzeProject(caseFile);
 
 		Assert.NotNull(ast);
-		Assert.Empty(context.Diagnostics.Diagnostics.Where(d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error));
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error);
 
 		var symbol = context.Globals.Lookup(symbolName) as FunctionSymbol;
 		Assert.NotNull(symbol);
@@ -117,7 +117,7 @@ public sealed class FFITests : CompilerTestBase
 		var (ast, context) = AnalyzeProject("FFI/ImportNameInternal.cvl");
 
 		Assert.NotNull(ast);
-		Assert.Empty(context.Diagnostics.Diagnostics.Where(d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error));
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error);
 
 		var symbol = context.Globals.Lookup("Test.Native.Init") as FunctionSymbol;
 		Assert.NotNull(symbol);

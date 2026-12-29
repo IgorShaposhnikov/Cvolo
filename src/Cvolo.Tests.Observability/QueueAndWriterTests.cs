@@ -7,7 +7,7 @@ namespace Cvolo.Tests.Observability;
 public class QueueAndWriterTests
 {
 	[Fact]
-	public void Parallel_producers_with_active_writer_produce_valid_jsonl_without_deadlock()
+	public async Task Parallel_producers_with_active_writer_produce_valid_jsonl_without_deadlock()
 	{
 		using var temp = new TempDirectory();
 		var clock = new FakeClock();
@@ -39,7 +39,7 @@ public class QueueAndWriterTests
 						"operation.completed", outcome: "success"));
 				}
 			})).ToArray();
-			Task.WaitAll(tasks); // would deadlock on a blocking queue design
+			await Task.WhenAll(tasks); // would deadlock on a blocking queue design
 
 			writer.Flush();
 			written = threads * perThread;

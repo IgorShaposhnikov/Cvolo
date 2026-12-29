@@ -33,15 +33,15 @@ public sealed class SemanticAcceptanceTests
 		Assert.True(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey(validKey, out var error), error);
 
 		var invalid = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = "type-key-v1:99:0:" }, 1);
-		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(invalid));
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(invalid, cancellation: TestContext.Current.CancellationToken));
 		Assert.Contains("invalid specialization evidence", failed.Reason, StringComparison.Ordinal);
 
 		var stale = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = validKey }, 2);
-		var staleResult = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(stale));
+		var staleResult = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(stale, cancellation: TestContext.Current.CancellationToken));
 		Assert.Contains("specialization evidence schema version", staleResult.Reason, StringComparison.Ordinal);
 
 		var accepted = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = validKey }, 1);
-		Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(accepted));
+		Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(accepted, cancellation: TestContext.Current.CancellationToken));
 	}
 
 	private static string MakeEvidenceKey()
@@ -939,9 +939,7 @@ public sealed class SemanticAcceptanceTests
 			Assert.Contains("policy-revision=", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("revision=", entry.Text, StringComparison.Ordinal);
 		});
-		Assert.Equal(
-			snapshot.GetAnalysis().SemanticSnapshot!.Policy.StrictOption,
-			false);
+		Assert.False(snapshot.GetAnalysis().SemanticSnapshot!.Policy.StrictOption);
 	}
 
 	private sealed class SemanticQueryEventObserver : ICompilerObserver

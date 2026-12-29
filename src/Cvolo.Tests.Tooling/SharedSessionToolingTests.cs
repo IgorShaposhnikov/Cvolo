@@ -118,7 +118,7 @@ public sealed class SharedSessionToolingTests
 	}
 
 	[Fact]
-	public void StaleAsyncResultCannotOverwriteLatestSnapshot()
+	public async Task StaleAsyncResultCannotOverwriteLatestSnapshot()
 	{
 		const string source = "int Alpha() { return 1; }\nint main() { return Al|; }\n";
 		const string editedSource = "int Beta() { return 2; }\nint main() { return Be|; }\n";
@@ -130,7 +130,7 @@ public sealed class SharedSessionToolingTests
 		var documentId = project.GetDocumentId("Main.cvl");
 		var staleTask = Task.Run(() => original.GetDocument(documentId).GetCompletions(oldPosition));
 		var latest = original.WithDocument(documentId, SourceText.From(editedSource.Remove(newPosition, 1)), QueryCacheMode.Warm);
-		var staleResult = staleTask.GetAwaiter().GetResult();
+		var staleResult = await staleTask;
 
 		Assert.Contains(staleResult.Candidates, candidate => candidate.Label == "Alpha");
 		Assert.Contains(latest.GetDocument(documentId).GetCompletions(newPosition).Candidates, candidate => candidate.Label == "Beta");

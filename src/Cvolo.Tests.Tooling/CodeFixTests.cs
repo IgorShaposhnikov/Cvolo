@@ -102,7 +102,7 @@ public sealed class CodeFixTests
 		var documentId = project.GetDocumentId("Main.cvl");
 		var document = project.InitialSnapshot.GetDocument(documentId);
 
-		Assert.Empty(document.GetDiagnostics().Where(d => d.Id == "CVL1078"));
+		Assert.DoesNotContain(document.GetDiagnostics(), d => d.Id == "CVL1078");
 		Assert.Empty(document.GetCodeFixes(0, document.Text.Length));
 	}
 

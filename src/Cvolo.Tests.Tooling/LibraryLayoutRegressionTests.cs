@@ -752,7 +752,7 @@ public sealed class GenericTemplateBindingTests
 
 			var references = x.Snapshot.GetReferences(field.SymbolId, includeDeclaration: false);
 			Assert.All(references, r => Assert.False(r.IsDeclaration));
-			Assert.Equal(1, references.Count);
+			Assert.Single(references);
 
 			var definition = Assert.Single(x.Snapshot.GetDefinitions(field.SymbolId));
 			Assert.Equal(Path.GetFullPath(x.Fixture.GetPath("libraries/System.Memory/Heap.cvl")), Path.GetFullPath(x.Snapshot.GetDocument(definition.DocumentId).FilePath));
@@ -789,7 +789,7 @@ public sealed class GenericTemplateBindingTests
 			Assert.Equal(ToolingSymbolKind.Method, alloc!.Kind);
 
 			var references = x.Snapshot.GetReferences(alloc.SymbolId, includeDeclaration: false);
-			Assert.Equal(1, references.Count);
+			Assert.Single(references);
 			Assert.False(references[0].IsDeclaration);
 
 			var definition = Assert.Single(x.Snapshot.GetDefinitions(alloc.SymbolId));
@@ -845,7 +845,7 @@ public sealed class GenericTemplateBindingTests
 				NativeInterop = false,
 			}).ToList();
 
-			var layout = Assert.Single(lenses.Where(l => l.Kind == ToolingCodeLensKind.Layout && l.SymbolId == heap.SymbolId));
+			var layout = Assert.Single(lenses, l => l.Kind == ToolingCodeLensKind.Layout && l.SymbolId == heap.SymbolId);
 			Assert.NotNull(layout.Layout);
 			Assert.Equal(8, layout.Layout!.Size);
 			Assert.Equal(8, layout.Layout.Alignment);

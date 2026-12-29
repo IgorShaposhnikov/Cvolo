@@ -41,7 +41,7 @@ public sealed class UnsafeCAbiStorageAndBridgeTests : CompilerTestBase
 		Assert.Equal(2, plan.PhysicalFields.Count);
 		Assert.Equal(0L, plan.PhysicalFields[0].Offset);
 		Assert.Equal((long)pointerBytes, plan.PhysicalFields[1].Offset);
-		Assert.Null(service.TryGetFieldOffset(formatter, [plan.PhysicalFields[0].Name]));
+		Assert.Null(service.TryGetFieldOffset(formatter, [plan.PhysicalFields[0].Name], cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(new TypeLayout(4 * pointerBytes, pointerBytes), service.GetLayout(new Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol(formatter, 2)));
 	}
 

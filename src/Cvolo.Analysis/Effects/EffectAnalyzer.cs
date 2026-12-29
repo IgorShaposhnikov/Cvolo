@@ -216,7 +216,7 @@ internal static class EffectAnalyzer
 					guaranteesValid = false;
 				}
 
-				if (summary.Trust.Authority == EffectTrustAuthority.ExplicitUnsafeContract)
+				if (summary.Trust?.Authority == EffectTrustAuthority.ExplicitUnsafeContract)
 				{
 					errors.Add($"Outcome '{key}' guarantee '{postcondition.Fact}' cannot be published by an explicit unsafe contract.");
 					guaranteesValid = false;

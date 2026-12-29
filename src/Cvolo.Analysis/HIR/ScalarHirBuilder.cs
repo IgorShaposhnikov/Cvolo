@@ -1885,7 +1885,7 @@ internal sealed class ScalarHirBuilder(
 
 			result = LiftOptionValue(expression, result, binding.ReturnType.Identity);
 
-			if (!result.Type.Equals(binding.ReturnType.Identity))
+			if (result is null || !result.Type.Equals(binding.ReturnType.Identity))
 			{
 				return null;
 			}

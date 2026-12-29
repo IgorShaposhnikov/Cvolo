@@ -308,7 +308,7 @@ internal static class CapturedIndexLoanDomain
 		var rootDeclarations = 0;
 		var seenLoans = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 
-		if (!Visit(function.Body))
+		if (function.Body is not { } body || !Visit(body))
 			return false;
 
 		if (rootDeclarations != 1)
@@ -729,9 +729,12 @@ internal static class CapturedIndexLoanDomain
 				if (node is CallExpressionSyntax call)
 				{
 					var argument = index + 1 < ancestors.Count ? ancestors[index + 1] : operand;
+					if (argument is not ExpressionSyntax argumentExpression)
+						return false;
+
 					var ordinal = call.Arguments
 						.ToList()
-						.IndexOf(argument as ExpressionSyntax);
+						.IndexOf(argumentExpression);
 					var parameters = context.GetSelectedCallParameterTypes(call);
 
 					if (ordinal < 0)

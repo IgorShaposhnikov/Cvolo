@@ -485,12 +485,12 @@ public sealed class SnapshotTests
 		CallExpressionSyntax ReadCall(ProjectSnapshot snapshot, ulong expected)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var entry = Assert.Single(context.Facts.Calls.Where(pair => pair.Key.FunctionName == "Read"));
+			var entry = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Read");
 			Assert.Equal("Read", entry.Key.FunctionName);
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
 			Assert.Empty(entry.Key.Arguments);
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value);
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var binding = context.GetBodyBindingReads(function);
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
@@ -640,10 +640,10 @@ public sealed class SnapshotTests
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var id = project.GetDocumentId("Main.cvl");
 		var original = project.InitialSnapshot;
-		var error = Assert.Single(original.GetDocument(id).GetDiagnostics().Where(d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal)));
+		var error = Assert.Single(original.GetDocument(id).GetDiagnostics(), d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal));
 
 		var shifted = original.WithDocument(id, SourceText.From("\n\n" + missing));
-		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
 		Assert.NotEqual(error.Location, shiftedError.Location);
 		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.terminal-return").Reuses > 0);
 
@@ -665,17 +665,17 @@ public sealed class SnapshotTests
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var id = project.GetDocumentId("Main.cvl");
 		var original = project.InitialSnapshot;
-		var error = Assert.Single(original.GetDocument(id).GetDiagnostics().Where(d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal)));
+		var error = Assert.Single(original.GetDocument(id).GetDiagnostics(), d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal));
 
 		var unchanged = original.WithDocument(id, SourceText.From(missing));
-		var unchangedError = Assert.Single(unchanged.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		var unchangedError = Assert.Single(unchanged.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
 		Assert.Equal(error.Id, unchangedError.Id);
 		Assert.Equal(error.Location.Span, unchangedError.Location.Span);
 		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.return-contract").Reuses > 0);
 		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("body.return-contract").Computations);
 
 		var shifted = unchanged.WithDocument(id, SourceText.From("\n\n" + missing));
-		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
 		Assert.NotEqual(unchangedError.Location.Span, shiftedError.Location.Span);
 		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.return-contract").Computations > 0);
 
@@ -705,8 +705,8 @@ public sealed class SnapshotTests
 		{
 			var analysis = snapshot.GetAnalysis();
 			var context = analysis.BinderContext!;
-			var entry = Assert.Single(context.Facts.Calls.Where(pair => pair.Key.FunctionName == "Read"));
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var entry = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Read");
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var reads = context.GetBodyBindingReads(function);
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "lookup.overload.visible" });
@@ -783,7 +783,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> FlowDiagnostics(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(function => function.Name == "main"));
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(declaration);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -828,7 +828,7 @@ public sealed class SnapshotTests
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var call = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Observe");
 			Assert.True(Assert.IsType<PointerTypeSymbol>(call.Value.Parameters[0].Type).IsMutable);
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -976,7 +976,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -1020,7 +1020,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "Read"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Read");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -1065,7 +1065,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -1110,7 +1110,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -1152,11 +1152,11 @@ public sealed class SnapshotTests
 		QueryDependency ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Empty(flow.Diagnostics);
-			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+			return Assert.Single(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
 		}
 
 		var first = ReadFlow(original);
@@ -1189,7 +1189,7 @@ public sealed class SnapshotTests
 		(QueryDependency Result, QueryDependency Input) ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "Read"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Read");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Empty(flow.Diagnostics);
@@ -1235,7 +1235,7 @@ public sealed class SnapshotTests
 		(QueryDependency Result, QueryDependency Input) ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Empty(flow.Diagnostics);
@@ -1282,7 +1282,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -1436,7 +1436,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[0]);
 			var symbol = context.VariableSymbols[local];
 			Assert.True(symbol.IsExplicitVal);
 			Assert.True(symbol.IsInitialized);
@@ -1502,12 +1502,12 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[0]);
 			var addition = Assert.IsType<BinaryExpressionSyntax>(local.Initializer);
-			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body!.Statements[1]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
 			var multiply = Assert.IsType<BinaryExpressionSyntax>(assignment.Right);
-			var result = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body.Statements[2]);
+			var result = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body!.Statements[2]);
 			var subtract = Assert.IsType<BinaryExpressionSyntax>(result.Expression);
 
 			foreach (var binary in new[] { addition, multiply, subtract })
@@ -1755,12 +1755,12 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[0]);
 			var symbol = context.VariableSymbols[local];
 			var array = Assert.IsType<Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol>(symbol.Type);
 			Assert.Equal(expectedSize, array.Size);
 			Assert.Equal("int", array.ElementType.Name);
-			var ret = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body.Statements[1]);
+			var ret = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body!.Statements[1]);
 			var operation = context.Facts.BinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(ret.Expression)];
 			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, operation.BuiltinOperatorKind);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
@@ -1819,7 +1819,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[0]);
 			var type = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(context.VariableSymbols[local].Type);
 			Assert.Same(context.StructTypes[type.Name], type);
 			Assert.Equal(2, type.Fields.Count);
@@ -1887,7 +1887,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body!.Statements[1]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
 			var operation = context.Facts.BinaryExpressions[assignment];
 			Assert.Same(assignment, operation.Syntax);
@@ -1940,7 +1940,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[0]);
 			var type = context.VariableSymbols[local].Type;
 			if (type is Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol array)
 			{
@@ -1952,7 +1952,7 @@ public sealed class SnapshotTests
 				Assert.Same(context.StructTypes[type.Name], type);
 			}
 
-			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body!.Statements[1]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.Facts.BinaryExpressions[assignment].BuiltinOperatorKind);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
@@ -2056,11 +2056,11 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[1]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[1]);
 			var type = Assert.IsType<PointerTypeSymbol>(context.VariableSymbols[local].Type);
 			Assert.Equal(writable, type.IsMutable);
 			Assert.Equal("int", type.ReferencedType.Name);
-			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[2]);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body!.Statements[2]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
 			var operation = context.Facts.BinaryExpressions[assignment];
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
@@ -2117,7 +2117,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var declaration = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[2]);
+			var declaration = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body!.Statements[2]);
 			var reference = Assert.IsType<PointerTypeSymbol>(context.VariableSymbols[declaration].Type);
 			Assert.True(reference.IsMutable);
 			if (target == "current.X")
@@ -2126,7 +2126,7 @@ public sealed class SnapshotTests
 				Assert.Equal("int", reference.ReferencedType.Name);
 
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
-			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[3]);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body!.Statements[3]);
 			var operation = context.Facts.BinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(statement.Expression)];
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
 			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), reference);
@@ -2276,7 +2276,7 @@ public sealed class SnapshotTests
 			Assert.Empty(corrected.GetDocument(mainId).GetDiagnostics());
 			var context = corrected.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.Single(function.Body.Statements.OfType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>());
+			var local = Assert.Single(function.Body!.Statements.OfType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>());
 			Assert.Same(context.StructTypes["QueryProvider.QueryPayload"], context.VariableSymbols[local].Type);
 			Assert.True(corrected.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations > 0);
 			var removed = corrected.WithDocument(libraryId, SourceText.From(library), mode);

@@ -99,7 +99,7 @@ public sealed class OptionalChainingTests : OptionalChainingTestBase
 		var (_, stdout) = RunAndCapture("ReceiverEvaluatedOnce", optimization);
 		var lines = SplitLines(stdout);
 		Assert.Equal(new[] { "RECEIVER-CALLED", "read=7" }, lines);
-		Assert.Single(lines.Where(l => l == "RECEIVER-CALLED"));
+		Assert.Single(lines, l => l == "RECEIVER-CALLED");
 	}
 
 
@@ -167,8 +167,8 @@ public sealed class OptionalChainingTests : OptionalChainingTestBase
 			"fire 5 value=1",
 			"maybe=1:-1:-2"
 		}, lines);
-		Assert.Single(lines.Where(line => line == "ARG-EVALUATED"));
-		Assert.Single(lines.Where(line => line == "RECEIVER-CALLED"));
+		Assert.Single(lines, line => line == "ARG-EVALUATED");
+		Assert.Single(lines, line => line == "RECEIVER-CALLED");
 	}
 
 	/// <summary>

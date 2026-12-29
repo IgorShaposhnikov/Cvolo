@@ -86,7 +86,7 @@ public sealed class InterfacesHierarchyAndDispatchTests : InterfacesTestBase
 		var (_, context) = AnalyzeProject(folder);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 
-		var instance = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal)));
+		var instance = Assert.Single(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal));
 		var expected = context.ResolveType("Pair<Types.T,int>");
 		Assert.NotNull(expected);
 		Assert.Equal(expected.Identity, instance.Parameters[1].Type.Identity);

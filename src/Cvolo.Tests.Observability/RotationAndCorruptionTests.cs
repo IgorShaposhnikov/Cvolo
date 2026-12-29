@@ -133,7 +133,7 @@ public class RotationAndCorruptionTests
 
 		var result = JsonlTraceReader.ReadFile(path);
 		Assert.Equal(200, result.Events.Count);
-		Assert.False(result.Events.Any(e => e.ProducerSequence is null));
+		Assert.DoesNotContain(result.Events, e => e.ProducerSequence is null);
 		Assert.Empty(result.Corrupted);
 	}
 

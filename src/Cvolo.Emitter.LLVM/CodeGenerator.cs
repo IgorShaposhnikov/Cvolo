@@ -132,7 +132,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen = new CodegenContext(llvmContext, module, builder, targetLayout, _debug);
 		_tbaa = enableTbaa ? new TbaaMetadata(llvmContext, _codegen.AggregateLayout) : null;
-		_declarations = new DeclarationEmitter(_codegen, GetFFIType, definedGlobalNames);
+		_declarations = new DeclarationEmitter(_codegen, GetFFIType);
 		_globalEmitter = new GlobalEmitter(_codegen);
 		_definedGlobalNames = definedGlobalNames;
 		_calls = new CallEmitter(_codegen);
@@ -340,7 +340,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </returns>
 	private LLVMTypeRef GetFFIType(TypeSymbol type)
 	{
-		if (type is not null && type.Equals(TypeSymbol.Bool))
+		if (type.Equals(TypeSymbol.Bool))
 		{
 			return _llvmContext.Int1Type;
 		}

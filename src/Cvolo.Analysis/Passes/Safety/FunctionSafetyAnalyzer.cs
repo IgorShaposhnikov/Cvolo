@@ -91,7 +91,10 @@ internal sealed class FunctionSafetyAnalyzer(
 		}
 
 		// Unbound tier: relaxed checks (skip borrow exclusivity, but still do basic flow).
-		getTraversal().CheckBlockSafety(function.Body, scope, function);
+		if (function.Body is not { } body)
+			return;
+
+		getTraversal().CheckBlockSafety(body, scope, function);
 	}
 
 	/// <summary>

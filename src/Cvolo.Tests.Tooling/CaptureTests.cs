@@ -31,7 +31,7 @@ public sealed class CaptureTests
 		var workspace = CvoloWorkspace.Create();
 		var reader = new RecordingCompilerInputReader(FileSystemCompilerInputReader.Instance);
 
-		var result = workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), reader);
+		var result = workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), reader, cancellation: TestContext.Current.CancellationToken);
 
 		var captured = Assert.IsType<CaptureResult.Captured>(result);
 		Assert.Contains(Path.GetFullPath(fixture.GetPath("Main.cvl")), reader.Reads);
@@ -47,7 +47,7 @@ public sealed class CaptureTests
 
 		var result = workspace.CaptureUniverseV1(
 			new ToolingCaptureRequest(fixture.ProjectFilePath, RequestedTarget: "aarch64-linux-gnu"),
-			FileSystemCompilerInputReader.Instance);
+			FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken);
 
 		var unavailable = Assert.IsType<CaptureResult.Unavailable>(result);
 		Assert.Equal(CaptureUnavailableReason.UnsupportedTarget, unavailable.Reason);
@@ -61,13 +61,13 @@ public sealed class CaptureTests
 		var reader = new RecordingCompilerInputReader(FileSystemCompilerInputReader.Instance);
 
 		var captured = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), reader));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), reader, cancellation: TestContext.Current.CancellationToken));
 
 		// Remove the project sources after capture: a build must not need them again.
 		File.Delete(fixture.GetPath("Main.cvl"));
 		File.Delete(fixture.GetPath("Lib.cvl"));
 
-		var build = workspace.BuildSnapshotFromCaptureV1(captured.Capture);
+		var build = workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken);
 
 		var ready = Assert.IsType<BuildResult.Ready>(build);
 		Assert.True(ready.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var mainId));
@@ -81,7 +81,7 @@ public sealed class CaptureTests
 		File.Delete(canonicalFixture.GetPath("Main.cvl"));
 		File.Delete(Path.Combine(canonicalFixture.GetPath("libs"), "Defaults.cvlib"));
 
-		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(canonical.Capture));
+		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(canonical.Capture, cancellation: TestContext.Current.CancellationToken));
 		var restoredDefaults = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
 		Assert.NotNull(restoredDefaults);
 		Assert.Equal("80000000", restoredDefaults["Defaults|ReadFloat|float|0"].FloatingBits);
@@ -115,7 +115,7 @@ public sealed class CaptureTests
 			captured.Capture,
 			cancellation: cancellation.Token));
 
-		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		var defaults = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
 		Assert.NotNull(defaults);
 		Assert.Equal("80000000", defaults["Defaults|ReadFloat|float|0"].FloatingBits);
@@ -133,9 +133,9 @@ public sealed class CaptureTests
 		var captured = Assert.IsType<CaptureResult.Captured>(
 			workspace.CaptureUniverseV1(
 				new ToolingCaptureRequest(fixture.ProjectFilePath, new Dictionary<string, string> { [mainPath] = Overlay }),
-				FileSystemCompilerInputReader.Instance));
+				FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 
-		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.True(ready.Project.TryGetDocumentId(mainPath, out var mainId));
 		Assert.Equal(Overlay, ready.Snapshot.GetDocument(mainId).Text.ToString());
@@ -148,10 +148,10 @@ public sealed class CaptureTests
 		var workspace = CvoloWorkspace.Create();
 
 		var captured = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 
-		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
-		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
+		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.True(first.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var firstId));
 		Assert.True(second.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var secondId));
@@ -172,12 +172,12 @@ public sealed class CaptureTests
 		var mainPath = Path.GetFullPath(fixture.GetPath("Main.cvl"));
 
 		var captured = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 
-		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		Assert.True(first.Project.TryGetDocumentId(mainPath, out var firstId));
 
-		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, first.Project));
+		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, first.Project, cancellation: TestContext.Current.CancellationToken));
 		Assert.True(second.Project.TryGetDocumentId(mainPath, out var secondId));
 
 		Assert.Equal(firstId, secondId);
@@ -190,9 +190,9 @@ public sealed class CaptureTests
 		var workspace = CvoloWorkspace.Create();
 
 		var first = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 		var second = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.Equal(first.Capture.CaptureDigest, second.Capture.CaptureDigest);
 
@@ -217,10 +217,10 @@ public sealed class CaptureTests
 		using var fixture = TempProject.Create(("Main.cvl", LayoutSource));
 		var workspace = CvoloWorkspace.Create();
 		var captured = Assert.IsType<CaptureResult.Captured>(
-			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance, cancellation: TestContext.Current.CancellationToken));
 
-		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
-		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
+		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		Assert.True(first.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var firstId));
 		Assert.True(second.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var secondId));
 
@@ -281,7 +281,7 @@ public sealed class CaptureTests
 		Assert.Equal("8000000000000000", capturedDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
 		Assert.Equal("2", capturedDefaults["Defaults|ReadHidden|int|0"].Value);
 
-		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		var closure = Assert.IsType<WorkspaceSemanticInputs.WorkspaceModuleClosure>(
 			ready.Snapshot.CompilationInputs.Read(WorkspaceSemanticInputs.ModuleClosure).Value);
 		var packageClosure = Assert.Single(closure.Packages, package => package.PackageId == "Defaults");
@@ -325,7 +325,7 @@ public sealed class CaptureTests
 		using var fixture = TempProject.Create(("Main.cvl", MainSource));
 		var workspace = CvoloWorkspace.Create();
 		var captured = CaptureWithLibrary(workspace, fixture, CanonicalDefaultsMetadata());
-		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 
 		var defaults = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
 		Assert.NotNull(defaults);
@@ -348,7 +348,7 @@ public sealed class CaptureTests
 		var workspace = CvoloWorkspace.Create();
 		var metadata = CanonicalDefaultsMetadata();
 		var captured = CaptureWithLibrary(workspace, fixture, metadata);
-		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		var restoredDefaults = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
 		Assert.NotNull(restoredDefaults);
 
@@ -386,7 +386,7 @@ public sealed class CaptureTests
 			["Defaults|Read|float|0"] = new("Floating", "float", "-0", FloatingBits: "00000000")
 		});
 
-		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.Contains("Defaults|Read|float|0", failed.Reason, StringComparison.Ordinal);
 		Assert.Contains("invalid canonical payload", failed.Reason, StringComparison.Ordinal);
@@ -401,7 +401,7 @@ public sealed class CaptureTests
 			["Defaults|Read|float|0"] = new("Mystery", "float", "0")
 		});
 
-		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.Contains("unknown kind 'Mystery'", failed.Reason, StringComparison.Ordinal);
 		Assert.Equal("test-digest", failed.CaptureDigest);
@@ -416,7 +416,7 @@ public sealed class CaptureTests
 				["Defaults|Read|float|0"] = new("Floating", "float", "-0")
 			},
 			schemaVersion: 3);
-		var unavailable = Assert.IsType<BuildResult.Unavailable>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(legacy));
+		var unavailable = Assert.IsType<BuildResult.Unavailable>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(legacy, cancellation: TestContext.Current.CancellationToken));
 		Assert.Contains("schema version 3", unavailable.Reason, StringComparison.Ordinal);
 
 		var missingEnumBits = CreateCaptureWithDefaults(new Dictionary<string, CapturedCallableDefault>
@@ -426,7 +426,7 @@ public sealed class CaptureTests
 				EnumIdentity = "type-key-v1:producer"
 			}
 		});
-		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missingEnumBits));
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missingEnumBits, cancellation: TestContext.Current.CancellationToken));
 		Assert.Contains("invalid canonical payload", failed.Reason, StringComparison.Ordinal);
 	}
 
@@ -441,7 +441,7 @@ public sealed class CaptureTests
 			},
 			source: source);
 
-		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture, cancellation: TestContext.Current.CancellationToken));
 
 		Assert.Contains("trailing", failed.Reason, StringComparison.Ordinal);
 	}
@@ -600,7 +600,7 @@ public sealed class CaptureTests
 
 		File.Delete(fixture.GetPath("Main.cvl"));
 		File.Delete(Path.Combine(fixture.GetPath("libs"), "Defaults.cvlib"));
-		var restored = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var restored = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture, cancellation: TestContext.Current.CancellationToken));
 		var unit = Assert.Single(restored.Snapshot.ExternalUnits, candidate => candidate.PackageId == "Defaults");
 		Assert.Contains("where T : IValue", unit.Unit.Context.Source, StringComparison.Ordinal);
 		Assert.Contains("where default A : int", unit.Unit.Context.Source, StringComparison.Ordinal);
@@ -626,19 +626,19 @@ public sealed class CaptureTests
 			new Dictionary<string, string>());
 
 		var corruptSchema = CreateCaptureWithGenericMetadata(source, valid, schemaVersion: 2);
-		Assert.Contains("generic metadata schema version", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(corruptSchema)).Reason, StringComparison.Ordinal);
+		Assert.Contains("generic metadata schema version", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(corruptSchema, cancellation: TestContext.Current.CancellationToken)).Reason, StringComparison.Ordinal);
 
 		var missing = CreateCaptureWithGenericMetadata(source, null);
-		Assert.Contains("missing generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missing)).Reason, StringComparison.Ordinal);
+		Assert.Contains("missing generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missing, cancellation: TestContext.Current.CancellationToken)).Reason, StringComparison.Ordinal);
 
 		var unknownParameter = valid with { Defaults = new Dictionary<string, string> { ["U"] = "int" } };
-		Assert.Contains("invalid generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, unknownParameter))).Reason, StringComparison.Ordinal);
+		Assert.Contains("invalid generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, unknownParameter), cancellation: TestContext.Current.CancellationToken)).Reason, StringComparison.Ordinal);
 
 		var changedConstraint = valid with { Constraints = new Dictionary<string, IReadOnlyList<string>> { ["T"] = ["IOther"] } };
-		Assert.Contains("does not match declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, changedConstraint))).Reason, StringComparison.Ordinal);
+		Assert.Contains("does not match declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, changedConstraint), cancellation: TestContext.Current.CancellationToken)).Reason, StringComparison.Ordinal);
 
 		var extra = CreateCaptureWithGenericMetadata("namespace GenericPkg;\npublic int Identity(int value) { return value; }\n", valid);
-		Assert.Contains("unknown declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(extra)).Reason, StringComparison.Ordinal);
+		Assert.Contains("unknown declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(extra, cancellation: TestContext.Current.CancellationToken)).Reason, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -659,7 +659,7 @@ public sealed class CaptureTests
 
 		File.Delete(firstFixture.GetPath("Main.cvl"));
 		File.Delete(Path.Combine(firstFixture.GetPath("libs"), "Defaults.cvlib"));
-		var restored = Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(firstCapture.Capture));
+		var restored = Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(firstCapture.Capture, cancellation: TestContext.Current.CancellationToken));
 		var restoredUnit = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults");
 		Assert.Equal(firstKey, restoredUnit.SpecializationEvidenceKeys!["Demo.Use<int>"]);
 	}

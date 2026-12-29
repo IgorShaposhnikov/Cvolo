@@ -1523,7 +1523,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		foreach (var defer in defers)
 		{
 			var local = Assert.Single(defer.Action.OwnedCleanup);
-			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
+			Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking));
 		}
 
 		var omitted = returned with { TransferredBackings = [] };
@@ -1597,7 +1597,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		foreach (var defer in defers)
 		{
 			var local = Assert.Single(defer.Action.OwnedCleanup);
-			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
+			Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking));
 		}
 
 		var omitted = returned with { TransferredBackings = [] };

@@ -343,7 +343,7 @@ internal static class CodeLensService
 		if (navigation.NativeInteropFor(symbol.SymbolId) is not { } interop)
 			return false;
 
-		linkage = interop.Kind switch
+		var resolved = interop.Kind switch
 		{
 			NativeInteropKind.ForeignGlobal => new NativeLinkageInfo(
 				NativeLinkageDirection.Import,
@@ -362,7 +362,11 @@ internal static class CodeLensService
 				symbol.Name),
 			_ => null,
 		};
+		if (resolved is null)
+			return false;
 
-		return linkage is not null;
+		linkage = resolved;
+
+		return true;
 	}
 }

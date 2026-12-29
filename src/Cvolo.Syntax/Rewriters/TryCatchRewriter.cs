@@ -90,7 +90,10 @@ public sealed class TryCatchRewriter(
 			return false;
 		}
 
-		var nodes = Descendants(function.Body).ToArray();
+		if (function.Body is not { } body)
+			return false;
+
+		var nodes = Descendants(body).ToArray();
 		// Preserve the checked control-flow seam for unbound reference
 		// factories as well. Binding and MIR must still establish the
 		// concrete return type, call effects and exact backing selection.
@@ -209,17 +212,15 @@ public sealed class TryCatchRewriter(
 	/// </returns>
 	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
 	{
-		if (!function.HasBody)
-		{
+		if (function.Body is not { } body)
 			return [];
-		}
 
 		if (function.GenericParameters.Count != 0)
 		{
 			return [];
 		}
 
-		if (HasTryStatement(function.Body) && !CanDeferToBinding(function))
+		if (HasTryStatement(body) && !CanDeferToBinding(function))
 		{
 			return [];
 		}
@@ -239,7 +240,10 @@ public sealed class TryCatchRewriter(
 	/// </returns>
 	private static IReadOnlyList<SyntaxNode> SelectLexicalCatchSeams(FunctionDeclarationSyntax function)
 	{
-		var nodes = Descendants(function.Body).ToArray();
+		if (function.Body is not { } body)
+			return [];
+
+		var nodes = Descendants(body).ToArray();
 		if (nodes.Any(node => node is LambdaExpressionSyntax))
 			return [];
 

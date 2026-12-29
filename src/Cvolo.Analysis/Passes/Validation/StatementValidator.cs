@@ -1306,8 +1306,11 @@ internal sealed class StatementValidator(
 			return true;
 
 		var tail = (ReturnStatementSyntax)lambda.Body.Statements[^1];
-		CheckExpression(tail.Expression, handlerScope, destination);
-		var tailType = GetExpressionType(tail.Expression, handlerScope, destination);
+		if (tail.Expression is not { } tailExpression)
+			return false;
+
+		CheckExpression(tailExpression, handlerScope, destination);
+		var tailType = GetExpressionType(tailExpression, handlerScope, destination);
 		if (tailType is not null && destination is not null)
 		{
 			if (!IsCompatibleValue(destination, tailType))
@@ -1316,7 +1319,7 @@ internal sealed class StatementValidator(
 				{
 					var message = $"Function '{function.Name}' expects return type '{destination.Name}' but found '{tailType.Name}'";
 					ReportDiagnostics(
-						tail.Expression.Span,
+						tailExpression.Span,
 						message,
 						DiagnosticIds.FunctionExpectsReturnTypeButFound);
 				}
@@ -1362,7 +1365,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private static string OkPayloadName(HirResultShape shape)
 	{
-		return shape.Ok.Payload.ToString();
+		return shape.Ok.Payload.ToString() ?? string.Empty;
 	}
 
 	/// <summary>

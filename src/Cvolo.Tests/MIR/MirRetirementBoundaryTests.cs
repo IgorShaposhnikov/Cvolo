@@ -27,7 +27,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("retirement-missing-binding", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.True(context.Facts.IsFrozen);
 		var binaryCount = context.Facts.BinaryExpressions.Count;
 		Assert.True(binaryCount > 0);
@@ -39,7 +39,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 
 		using var verifiedGenerator = new CodeGenerator("retirement-missing-binding-verified", new TargetLayout());
-		var ir = verifiedGenerator.Emit(module, file);
+		var ir = verifiedGenerator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		verifiedGenerator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 	}
@@ -54,12 +54,12 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("retirement-sealed-source", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		AssertFrozenFactsWithoutResolvedMaps(context);
 		Assert.All(module.Plan.Bodies, body => Assert.NotNull(body.EffectRevision));
 
 		using var sealedGenerator = new CodeGenerator("retirement-sealed-emission", new TargetLayout());
-		var ir = sealedGenerator.Emit(module, file);
+		var ir = sealedGenerator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.True(sealedGenerator.VerifiedSemanticMapsDetached);
 		Assert.Contains("mir_prologue", ir);
 		sealedGenerator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -110,8 +110,8 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		AssertFrozenFactsWithoutResolvedMaps(context);
 
-		var module = executable.GetVerifiedModule();
-		var ir = generator.Emit(module, file);
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 	}
@@ -125,12 +125,12 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("retirement-legacy-opt-out", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		using var verifiedGenerator = new CodeGenerator("retirement-legacy-opt-out-verified", new TargetLayout());
-		var ir = verifiedGenerator.Emit(module, file);
+		var ir = verifiedGenerator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		verifiedGenerator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		Assert.Null(typeof(BindingContext).GetMethod("DisableLegacySourceResolution", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic));
@@ -186,9 +186,9 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		using var verifiedGenerator = new CodeGenerator("retirement-no-ownership-fallback-verified", new TargetLayout());
-		var ir = verifiedGenerator.Emit(module, file);
+		var ir = verifiedGenerator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 		Assert.True(verifiedGenerator.VerifiedSemanticMapsDetached);
 	}
@@ -206,12 +206,12 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var body = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
-		var facts = MirOwnershipFlowFacts.Capture(body);
+		var facts = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.True(facts.FlowFacts.Matches(body.Revision, body.BodyInstanceId, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		AssertFrozenFactsWithoutResolvedMaps(context);
-		var repeated = MirOwnershipFlowFacts.Capture(body);
+		var repeated = MirOwnershipFlowFacts.Capture(body, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(repeated);
 		Assert.True(repeated!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.Equal(facts.DependencyVersions, repeated.DependencyVersions);
@@ -219,11 +219,11 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var reElaborated = new MirCleanupElaboration(body).Elaborate() with { GraphState = MirGraphState.Verified };
 		Assert.NotSame(body.Revision, reElaborated.Revision);
 		Assert.False(facts.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		var refreshed = MirOwnershipFlowFacts.Capture(reElaborated);
+		var refreshed = MirOwnershipFlowFacts.Capture(reElaborated, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.NotNull(refreshed);
 		Assert.NotSame(facts.Revision, refreshed!.Revision);
 		Assert.True(refreshed.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }));
+		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }, cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>

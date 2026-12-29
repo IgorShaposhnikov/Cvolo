@@ -147,7 +147,7 @@ public sealed class StandardLibraryResolutionTests : CompilerTestBase
 
 		var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 		Assert.Equal(sources.Count, sources.Distinct(comparer).Count());
-		Assert.Single(sources.Where(source => string.Equals(source, option, StringComparison.OrdinalIgnoreCase)));
+		Assert.Single(sources, source => string.Equals(source, option, StringComparison.OrdinalIgnoreCase));
 	}
 
 	[Fact]

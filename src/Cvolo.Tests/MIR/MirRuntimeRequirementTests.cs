@@ -356,10 +356,10 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("freestanding-runtime-surface", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.Empty(module.Boundaries.Runtime);
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain("@malloc(", ir);
 		Assert.DoesNotContain("@free(", ir);
 		Assert.DoesNotContain("@puts(", ir);
@@ -382,7 +382,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("runtime-provider-binding", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		var plan = VerifiedLinkPlan.Create(module, [], []);
 		Assert.True(plan.RuntimePlan.IsValid, string.Join(Environment.NewLine, plan.RuntimePlan.Errors));
@@ -412,7 +412,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("real-heap-requirements", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultDeallocator);
 		Assert.All(module.RuntimeRequirements, requirement =>
@@ -434,7 +434,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var kind = (MirTrapKind)trapKind;
 		using var generator = new CodeGenerator("trap-requirement", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var source = module.Plan.Bodies[0].Graph;
 		var entry = source.Blocks[0];
 		var trapped = source with
@@ -452,7 +452,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("panic-only-requirements", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
 		Assert.DoesNotContain(module.RuntimeRequirements,
 			requirement => requirement.Family is RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator);
@@ -463,7 +463,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("requirement-origin", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var requirements = RuntimeRequirementCollector.Collect(module, RuntimeArtifactKind.Package);
 		var allocator = Assert.Single(requirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.StartsWith("Package:", allocator.OriginBodyOrArtifact, StringComparison.Ordinal);
@@ -476,7 +476,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("snapshot-no-provider", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var snapshot = RuntimeRequirementCollector.Snapshot(module, RuntimeArtifactKind.Package);
 		Assert.True(snapshot.IsClosed);
 		Assert.NotEmpty(snapshot.Requirements);
@@ -491,7 +491,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("artifact-requirement-contract", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var artifacts = new[]
 		{
 			RuntimeArtifactKind.Source, RuntimeArtifactKind.Object, RuntimeArtifactKind.Bitcode,
@@ -517,7 +517,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("base-injection-requirements", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain(module.RuntimeRequirements,
 			requirement => requirement.Family is RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator);
 	}
@@ -529,8 +529,8 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		using var o3 = new CodeGenerator("o3-requirements", new TargetLayout());
 		var (executable0, _) = Prepare("Memory/BoundHeapBody.cvl", o0);
 		var (executable3, _) = Prepare("Memory/BoundHeapBody.cvl", o3);
-		var requirements0 = RuntimeRequirementCollector.Collect(executable0.GetVerifiedModule());
-		var requirements3 = RuntimeRequirementCollector.Collect(executable3.GetVerifiedModule());
+		var requirements0 = RuntimeRequirementCollector.Collect(executable0.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		var requirements3 = RuntimeRequirementCollector.Collect(executable3.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(requirements0.Select(requirement => requirement.Family), requirements3.Select(requirement => requirement.Family));
 		Assert.Equal(requirements0.Select(requirement => requirement.RequiredSymbolIdentity),
 			requirements3.Select(requirement => requirement.RequiredSymbolIdentity));
@@ -758,8 +758,8 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("default-proxy-link", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(), RuntimeArtifactKind.Package);
-		var module = executable.GetVerifiedModule();
+		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken), RuntimeArtifactKind.Package);
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var configuration = RuntimePlanResolver.ValidateConfiguration(snapshot.Requirements,
 			new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Freestanding,
 				AllocatorSelection.Absent, PanicSelection.Absent,
@@ -783,7 +783,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("library-requirement", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(), RuntimeArtifactKind.Package);
+		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken), RuntimeArtifactKind.Package);
 		var hosted = RuntimePlanResolver.Resolve(snapshot.Requirements, Hosted());
 		Assert.True(hosted.IsValid, string.Join(Environment.NewLine, hosted.Errors));
 		Assert.DoesNotContain(snapshot.Requirements, requirement =>
@@ -985,11 +985,11 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("single-provider-adapter", new TargetLayout());
 		var (executable, file) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Hosted();
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.AllocatorAdapterSymbol));
 		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.DeallocatorAdapterSymbol));
 		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.PanicAdapterSymbol));
@@ -1019,7 +1019,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("custom-allocator-forwarding", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var provider = AllocatorProvider("custom_alloc", target: module.Target.Triple);
 		var allocatorRequirement = RuntimeRequirementCollector.FromSignals("body:custom-alloc", module.Target.Triple,
 			module.Target.PointerBytes, requiresAllocator: true, requiresDeallocator: false, requiresPanic: false).Single();
@@ -1035,7 +1035,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var adapter = Assert.Single(runtimePlan.Adapters, entry => entry.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.True(adapter.EnforcesOrdinaryFailureNoRetry);
 		Assert.True(runtimePlan.IsValid, string.Join(Environment.NewLine, runtimePlan.Errors));
-		var ir = generator.Emit(module, file, runtimePlan, inputs);
+		var ir = generator.Emit(module, file, runtimePlan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("call ptr @custom_alloc(", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("call ptr @malloc(", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("standard.allocator", ir, StringComparison.Ordinal);
@@ -1092,13 +1092,13 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(llvmContext.VoidType,
 			[llvmContext.Int32Type, pointerType, usizeType, pointerType, usizeType], false);
 		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_panic", providerType).Handle);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var provider = PanicProvider("custom_panic", returnsNormally: true, target: module.Target.Triple,
 			pointerBytes: module.Target.PointerBytes);
 		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("call void @custom_panic(", ir, StringComparison.Ordinal);
 		Assert.Contains("llvm.trap", ir, StringComparison.Ordinal);
 		var nativeSource = "void custom_panic(int reason, void* message, unsigned long messageLength, void* location, unsigned long locationLength) { (void)reason; (void)message; (void)messageLength; (void)location; (void)locationLength; }";
@@ -1129,13 +1129,13 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var wrongType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(llvmContext.VoidType,
 			[llvmContext.Int32Type, pointerType], false);
 		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_wrong", wrongType).Handle);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var provider = PanicProvider("custom_wrong", target: module.Target.Triple,
 			pointerBytes: module.Target.PointerBytes);
 		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs));
+		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Contains("ABI", error.Message, StringComparison.OrdinalIgnoreCase);
 	}
 
@@ -1163,7 +1163,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("artifact-hook-contract", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var artifacts = new[]
 		{
 			RuntimeArtifactKind.Source, RuntimeArtifactKind.Object, RuntimeArtifactKind.Bitcode,
@@ -1199,7 +1199,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var root = document.RootElement;
 		Assert.Equal("cvolo_rt_alloc_v1", root.GetProperty("RequiredSymbolIdentity").GetString());
 		Assert.Equal("fn(runtime.allocator.v1,usize,usize)->ptr", root.GetProperty("SignatureAbiKey").GetString());
-		var imports = root.GetProperty("RequiredHookImports").EnumerateArray().Select(element => element.GetString()).ToArray();
+		var imports = root.GetProperty("RequiredHookImports").EnumerateArray().Select(element => element.GetString() ?? string.Empty).ToArray();
 		Assert.Equal(["cvolo_rt_alloc_v1"], imports);
 		Assert.DoesNotContain(root.EnumerateObject(), property => property.Name.Contains("Provider", StringComparison.Ordinal));
 		Assert.Equal(1, root.GetProperty("RequiredHookImports").GetArrayLength());
@@ -1261,7 +1261,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("two-applications-producer", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var persisted = module.RuntimeRequirements.Select(requirement =>
 			PackageRuntimeRequirement.FromRequirement(requirement, Target, PointerBytes)).ToArray();
 		var json = JsonSerializer.Serialize(persisted);
@@ -1294,12 +1294,12 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("freestanding-bound-symbols", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var inputs = Freestanding();
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
 		Assert.False(plan.HasHiddenHostedImports);
-		var ir = generator.Emit(module, file, plan, inputs);
+		var ir = generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.DoesNotContain("@malloc", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("@free", ir, StringComparison.Ordinal);
 		Assert.DoesNotContain("@puts", ir, StringComparison.Ordinal);
@@ -1326,13 +1326,13 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("unresolved-provider", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var provider = PanicProvider("missing_provider", target: module.Target.Triple,
 			pointerBytes: module.Target.PointerBytes);
 		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
 		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
 		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs));
+		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Contains("missing_provider", error.Message, StringComparison.Ordinal);
 		Assert.Contains("no linked definition", error.Message, StringComparison.OrdinalIgnoreCase);
 	}
@@ -1346,7 +1346,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("snapshot-roundtrip", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var snapshot = RuntimeRequirementCollector.Snapshot(module, RuntimeArtifactKind.Package);
 		Assert.True(snapshot.IsClosed);
 		var json = JsonSerializer.Serialize(new
@@ -1398,7 +1398,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("producer-no-provider", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var persisted = module.RuntimeRequirements.Select(requirement =>
 			PackageRuntimeRequirement.FromRequirement(requirement, module.Target.Triple, module.Target.PointerBytes)).ToArray();
 		Assert.NotEmpty(persisted);

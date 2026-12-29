@@ -49,7 +49,7 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-control-identity", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var body = module.Plan.Bodies.First(candidate => !candidate.Control.Edges.IsEmpty);
 		var copy = body.Graph with { };
 
@@ -147,7 +147,7 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-aggregate-captures", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedAggregateLambdaCaptures.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var captures = module.Plan.Bodies.Where(body => !body.Graph.CaptureSlots.IsEmpty).ToArray();
 		Assert.Equal(3, captures.Length);
 		Assert.All(captures, body =>
@@ -156,7 +156,7 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 			Assert.True(module.Plan.Structures.ContainsKey(slot.Type));
 		});
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_lambda_environment", ir);
 		Assert.Contains("mir_capture_reference", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -184,7 +184,7 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 		cancellation.Cancel();
 		var original = generator.Module.PrintToString();
 		Assert.Throws<OperationCanceledException>(() => executable.GetVerifiedModule(cancellation.Token));
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Throws<OperationCanceledException>(() => generator.Emit(module, file, cancellation.Token));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
@@ -198,15 +198,15 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-stale", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 
 		Assert.NotEmpty(executable.Context.Facts.Calls);
 		Assert.True(executable.Context.Facts.IsFrozen);
 		Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter.Calls.Clear());
-		Assert.Same(module, executable.GetVerifiedModule());
+		Assert.Same(module, executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 	}
 
@@ -222,7 +222,7 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-logical-delegate", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var callable = module.Plan.Types.Values.OfType<DelegateTypeSymbol>().First(type => !type.IsNative && type.Parameters.Count > 0);
 		Assert.True(module.PhysicalContracts.TryGetTypeRevision(callable, out var revision));
@@ -252,8 +252,8 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 		Assert.Equal(result, revision.DelegateReturn);
 		Assert.Equal(before.ToArray(), revision.DelegateParameters.ToArray());
 		Assert.False(revision.Matches(callable));
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 

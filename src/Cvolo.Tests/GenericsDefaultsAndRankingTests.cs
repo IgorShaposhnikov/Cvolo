@@ -14,7 +14,7 @@ public sealed class GenericsDefaultsAndRankingTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Generics/DefinitionDefaults");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var function = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Producer.Read<", StringComparison.Ordinal)));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("Producer.Read<", StringComparison.Ordinal));
 		Assert.Equal("Producer.Read<int,Producer.Choice>", function.Name);
 		var aggregate = Assert.IsType<StructTypeSymbol>(context.ResolveType("Producer.Box<int>"));
 		Assert.Same(context.StructTypes["Producer.Choice"], aggregate.FindField("Other")!.Type);
@@ -31,7 +31,7 @@ public sealed class GenericsDefaultsAndRankingTests : CompilerTestBase
 		var errors = context.Diagnostics.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
 
 		Assert.Contains(errors, d => d.Id == DiagnosticIds.GenericSpecializationBudgetExceeded);
-		var identityKey = Assert.Single(context.MonomorphizedFunctions.Keys.Where(k => k.StartsWith("Identity<")));
+		var identityKey = Assert.Single(context.MonomorphizedFunctions.Keys, k => k.StartsWith("Identity<"));
 		Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.MonomorphizationStates[identityKey]);
 	}
 
@@ -87,8 +87,8 @@ public sealed class GenericsDefaultsAndRankingTests : CompilerTestBase
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var bodies = context.MonomorphizedFunctionDecls.Where(declaration => declaration.Name.StartsWith("Identity<", StringComparison.Ordinal)).ToArray();
 		Assert.Equal(2, bodies.Length);
-		var first = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[0].Body.Statements));
-		var second = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[1].Body.Statements));
+		var first = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[0].Body!.Statements));
+		var second = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[1].Body!.Statements));
 		Assert.NotSame(first.Expression, second.Expression);
 	}
 

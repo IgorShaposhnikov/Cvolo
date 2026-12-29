@@ -82,7 +82,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(preliminary.Value).Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 
-		var missing = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		var missing = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantUnsupported>(missing.Value);
 		Assert.Empty(context.Facts.BinaryExpressions);
 
@@ -90,7 +90,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		Assert.True(binding.IsSuccess);
 		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 
-		var final = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		var final = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(final.Value).Value);
 		Assert.Same(binding, Assert.Single(context.Facts.BinaryExpressions).Value);
 	}
@@ -111,12 +111,12 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
 		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 
-		var bound = ConstantExpressionEvaluator.BindConstant(cast, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		var bound = ConstantExpressionEvaluator.BindConstant(cast, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(TypeSymbol.Long, bound.ResultType);
 		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
 		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
 
-		var result = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		var result = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(TypeSymbol.Long, result.Type);
 		Assert.Equal(new BigInteger(int.MinValue), result.Value);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
@@ -125,7 +125,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		// The tree owns the selected operations; removing the publication
 		// cannot force execution to resolve the original source expression.
 		context.FactsWriter.BinaryExpressions.Clear();
-		var repeated = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		var repeated = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(result, repeated);
 		Assert.Empty(context.Facts.BinaryExpressions);
 	}
@@ -196,7 +196,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		context.StructTypes[structure.Name] = structure;
 		using var reads = context.SemanticQueries.BeginReadCapture();
 		var size = ConstantExpressionEvaluator.EvaluateLayout(
-			new SizeofExpressionSyntax(default, "DependencyLayout"), context, structure);
+			new SizeofExpressionSyntax(default, "DependencyLayout"), context, structure, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(8), Assert.IsType<IntegerConstant>(size.Value).Value);
 		var layoutDependencies = reads.Complete();
 		Assert.Contains(layoutDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.storage" });
@@ -207,7 +207,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		context.EnumTypes[enumeration.Name] = enumeration;
 		using var enumReads = context.SemanticQueries.BeginReadCapture();
 		var metadata = ConstantExpressionEvaluator.EvaluateEnumMetadata(
-			enumeration, "Max", context, IntegerConstantPolicy.GlobalInitializer);
+			enumeration, "Max", context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(3), Assert.IsType<IntegerConstant>(metadata.Value).Value);
 		var enumDependencies = enumReads.Complete();
 		Assert.Contains(enumDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.enum.metadata" });
@@ -217,7 +217,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		var literal = new IntegerLiteralExpressionSyntax(default, 1);
 		var cast = new UnaryExpressionSyntax(default, "(long)", literal);
 		using var operationReads = context.SemanticQueries.BeginReadCapture();
-		Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		var operationDependencies = operationReads.Complete();
 		Assert.DoesNotContain(operationDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.operation.unary", Reusable: true });
 	}

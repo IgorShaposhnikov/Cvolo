@@ -466,7 +466,7 @@ public sealed partial class BindingContext
 		_checkedDestructorChildren.Remove(callable);
 		_destructorChildPlans.Remove(callable);
 
-		if (IsEmptyLocalDestructor(callable) && wrapper.Body.Statements.Count == 0)
+		if (IsEmptyLocalDestructor(callable) && wrapper.Body is { Statements.Count: 0 })
 		{
 			_checkedDestructorChildren.Add(callable);
 		}
@@ -1243,7 +1243,9 @@ public sealed partial class BindingContext
 			if (callable.IsExtern)
 				continue;
 
-			var captured = Facts.CapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
+			var captured = Facts.CapturedIndexLoans.Count != 0
+				&& declaration.Body is { } declarationBody && ContainsCapturedLoan(declarationBody);
+
 			if (HasHirPublication(declaration))
 			{
 				if (!captured || HasInferredHeapReturnPlan(declaration))
@@ -2706,10 +2708,13 @@ public sealed partial class BindingContext
 			}
 		}
 
+		if (declaration.Body is not { } body)
+			return null;
+
 		var result = ImmutableDictionary.CreateBuilder<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
 		var covered = new HashSet<ForEachStatementSyntax>(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<SyntaxNode>();
-		pending.Push(declaration.Body);
+		pending.Push(body);
 
 		while (true)
 		{
@@ -2968,11 +2973,14 @@ public sealed partial class BindingContext
 				return null;
 		}
 
+		if (declaration.Body is not { } body)
+			return null;
+
 		var expectedOwners = publication.HeapOwners.Values
 			.Select(owner => owner.CleanupOrigin ?? owner)
 			.ToHashSet(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<SyntaxNode>();
-		pending.Push(declaration.Body);
+		pending.Push(body);
 		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, T>(ReferenceEqualityComparer.Instance);
 		var coveredReturns = new HashSet<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
 		var coveredOwners = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);

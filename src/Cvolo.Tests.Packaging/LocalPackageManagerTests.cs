@@ -272,6 +272,7 @@ public sealed class LocalPackageManagerTests : IDisposable
 
 		Assert.Equal(0, exitCode);
 		var versions = JsonSerializer.Deserialize<string[]>(File.ReadAllText(Path.Combine(_root, "cache", "pkg", "foo", "index.json")));
+		Assert.NotNull(versions);
 		Assert.Equal(["2.0.0"], versions);
 	}
 

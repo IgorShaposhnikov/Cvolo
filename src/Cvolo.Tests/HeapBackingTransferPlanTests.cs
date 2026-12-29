@@ -84,7 +84,7 @@ public sealed class HeapBackingTransferPlanTests : MemoryTestBase
 		Assert.NotSame(original, lowered);
 		Assert.Same(plan, context.GetDirectHeapReturnPlan(lowered));
 
-		var nodes = Descendants(lowered.Body).ToArray();
+		var nodes = Descendants(lowered.Body!).ToArray();
 		var returns = nodes.OfType<ReturnStatementSyntax>().ToArray();
 		Assert.Equal(returnCount, returns.Length);
 		Assert.Equal(returnCount, plan!.Count);

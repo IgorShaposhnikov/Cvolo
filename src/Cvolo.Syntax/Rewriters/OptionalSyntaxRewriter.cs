@@ -179,17 +179,18 @@ public sealed class OptionalSyntaxRewriter(bool strictOption, DiagnosticBag diag
 			rewrittenInitializer = new DefaultExpressionSyntax(bareDefault.Span, rewrittenType);
 		}
 
-		if (IsOptionRoot(originalType))
+		if (originalType is { } sourceType && rewrittenType is { } targetType
+			&& IsOptionRoot(sourceType) && rewrittenInitializer is not null)
 		{
 			// A bare `null` initializer is left in the tree for SafetyPass to reject
 			// (CVL1104); `int? x = null` must NOT be silently lowered to None.
 			if (IsOptionNoneExpression(rewrittenInitializer))
 			{
-				rewrittenInitializer = BuildNone(rewrittenType, rewrittenInitializer!.Span);
+				rewrittenInitializer = BuildNone(targetType, rewrittenInitializer.Span);
 			}
-			else if (IsWrapCandidate(rewrittenInitializer, originalType[..^1]))
+			else if (IsWrapCandidate(rewrittenInitializer, sourceType[..^1]))
 			{
-				rewrittenInitializer = BuildSome(rewrittenInitializer!, rewrittenType);
+				rewrittenInitializer = BuildSome(rewrittenInitializer, targetType);
 			}
 		}
 

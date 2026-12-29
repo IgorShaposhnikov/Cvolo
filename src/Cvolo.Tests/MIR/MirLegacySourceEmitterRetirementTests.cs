@@ -23,12 +23,12 @@ public sealed class MirLegacySourceEmitterRetirementTests
 	[Fact]
 	public void LegacyAstEmitterEntryIsRemovedFromProductionAPI()
 	{
-		Assert.Empty(typeof(CodeGenerator).GetMethods(AllInstance).Where(method =>
+		Assert.DoesNotContain(typeof(CodeGenerator).GetMethods(AllInstance), method =>
 			method.Name == "Emit"
 			&& method.GetParameters().Length > 0
-			&& method.GetParameters()[0].ParameterType != typeof(VerifiedModule)));
-		Assert.Empty(typeof(CodeGenerator).GetMethods(AllInstance).Where(method =>
-			method.Name is "EmitCore" or "EmitScalarMirForParity" or "EmitPrepared" or "EmitSyntax"));
+			&& method.GetParameters()[0].ParameterType != typeof(VerifiedModule));
+		Assert.DoesNotContain(typeof(CodeGenerator).GetMethods(AllInstance), method =>
+			method.Name is "EmitCore" or "EmitScalarMirForParity" or "EmitPrepared" or "EmitSyntax");
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit",
 			AllInstance, null, [typeof(PreparedExecutableCompilation), typeof(Cvolo.Core.Diagnostics.CompilationContext)], null));
 
@@ -48,8 +48,8 @@ public sealed class MirLegacySourceEmitterRetirementTests
 		Assert.Null(typeof(BindingContext).GetMethod("DisableLegacySourceResolution", AllInstance | AllStatic));
 		Assert.Null(typeof(BindingContext).GetMethod("EnableLegacySourceResolution", AllInstance | AllStatic));
 		Assert.Null(typeof(BindingContext).GetProperty("LegacySourceResolutionEnabled", AllInstance | AllStatic));
-		Assert.Empty(typeof(BindingContext).GetFields(AllInstance | AllStatic).Where(field =>
-			field.Name.Contains("legacySourceResolution", StringComparison.OrdinalIgnoreCase)));
+		Assert.DoesNotContain(typeof(BindingContext).GetFields(AllInstance | AllStatic), field =>
+			field.Name.Contains("legacySourceResolution", StringComparison.OrdinalIgnoreCase));
 	}
 
 	/// <summary>
@@ -60,8 +60,8 @@ public sealed class MirLegacySourceEmitterRetirementTests
 	public void LegacyInferenceIsNotReachableFromProductionBinder()
 	{
 		Assert.Null(typeof(MirLowerer).Assembly.GetType("Cvolo.Analysis.MIR.MirLegacyInferenceOptIn"));
-		Assert.Empty(typeof(MirLowerer).GetMethods(AllStatic | AllInstance).Where(method =>
-			method.Name is "InferBackingTransfers" or "InferPrivateBackingReleases"));
+		Assert.DoesNotContain(typeof(MirLowerer).GetMethods(AllStatic | AllInstance), method =>
+			method.Name is "InferBackingTransfers" or "InferPrivateBackingReleases");
 
 		var root = FindRepositoryRoot();
 		var forbidden = new Regex(

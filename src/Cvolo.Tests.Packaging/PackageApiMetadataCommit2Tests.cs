@@ -50,7 +50,7 @@ public unsafe union NativeValue {
 			field => { Assert.Equal("int", field.Type); Assert.Equal("Integer", field.Name); Assert.Equal(Visibility.Public, field.Visibility); },
 			field => { Assert.Equal("double", field.Type); Assert.Equal("Real", field.Name); Assert.Equal(Visibility.Public, field.Visibility); });
 
-		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0"));
+		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var members = rehydrated.NamespaceDeclaration!.Members;
 		var delegateDecls = members.OfType<DelegateDeclarationSyntax>().ToArray();
 		Assert.Equal(2, delegateDecls.Length);
@@ -90,7 +90,7 @@ public extern "C" global var int Counter;
 		Assert.Equal("./libnative_state.so", global.LinuxPath);
 		Assert.Equal("./libnative_state.dylib", global.MacPath);
 
-		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0"));
+		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var declaration = Assert.Single(rehydrated.NamespaceDeclaration!.Members.OfType<GlobalVariableDeclarationSyntax>());
 		Assert.True(declaration.IsForeign);
 		Assert.Equal("C", declaration.CallingConvention);
@@ -122,7 +122,7 @@ extern "C" {
 		// Extern-block ownership is intentionally normalized to an equivalent standalone foreign
 		// declaration in metadata. This keeps the package API self-contained while preserving the
 		// exact linker and native-symbol binding information required by the consumer.
-		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0"));
+		var rehydrated = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var declaration = Assert.Single(rehydrated.NamespaceDeclaration!.Members.OfType<GlobalVariableDeclarationSyntax>());
 		Assert.True(declaration.IsForeign);
 		Assert.Contains(declaration.Attributes, attribute => attribute.Name == "LibraryImport");
@@ -212,7 +212,7 @@ public unsafe union NativeValue {
 		Assert.Equal(Visibility.Private, Assert.Single(hidden.Fields).Visibility);
 
 		var metadata = PackageApiMetadata.FromCompilationUnits([local]);
-		var packageUnit = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0"));
+		var packageUnit = Assert.Single(metadata.CreateCompilationUnits("native-api", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var packageBinder = BindExternalPackageUnits([packageUnit]);
 		var nativeValue = Assert.IsType<UnionTypeSymbol>(packageBinder.Context.UnionTypes["NativeValue"]);
 
@@ -238,7 +238,7 @@ public Handle Echo(Handle value) { return value; }
 """);
 
 		var metadata = PackageApiMetadata.FromCompilationUnits([source]);
-		var packageUnit = Assert.Single(metadata.CreateCompilationUnits("handles", "2.4.0"));
+		var packageUnit = Assert.Single(metadata.CreateCompilationUnits("handles", "2.4.0", cancellation: TestContext.Current.CancellationToken));
 		var binder = BindExternalPackageUnits([packageUnit]);
 
 		var handle = Assert.IsType<StructTypeSymbol>(binder.Context.StructTypes["Handles.Handle"]);
@@ -276,8 +276,8 @@ public unsafe "C" delegate int Callback(int value);
 		Assert.NotNull(alphaMetadata);
 		Assert.NotNull(betaMetadata);
 
-		var alphaUnit = Assert.Single(alphaMetadata!.CreateCompilationUnits("alpha-native", "1.0.0"));
-		var betaUnit = Assert.Single(betaMetadata!.CreateCompilationUnits("beta-native", "1.0.0"));
+		var alphaUnit = Assert.Single(alphaMetadata!.CreateCompilationUnits("alpha-native", "1.0.0", cancellation: TestContext.Current.CancellationToken));
+		var betaUnit = Assert.Single(betaMetadata!.CreateCompilationUnits("beta-native", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var binder = BindExternalPackageUnits([alphaUnit, betaUnit]);
 
 		var alphaCallback = Assert.IsType<DelegateTypeSymbol>(binder.Context.DelegateTypes["Alpha.Callback"]);
@@ -310,7 +310,7 @@ public unsafe "C" delegate int Callback(int value);
 				Namespace = "Alpha",
 				Structs = [new PackageApiStruct { Name = "Token", Fields = [new PackageApiStructField("int", "Value", Visibility.Public)] }]
 			}]
-		}.CreateCompilationUnits("alpha", "1.0.0").Single();
+		}.CreateCompilationUnits("alpha", "1.0.0", cancellation: TestContext.Current.CancellationToken).Single();
 
 		var second = new PackageApiMetadata
 		{
@@ -319,7 +319,7 @@ public unsafe "C" delegate int Callback(int value);
 				Namespace = "Beta",
 				Structs = [new PackageApiStruct { Name = "Token", Fields = [new PackageApiStructField("int", "Value", Visibility.Public)] }]
 			}]
-		}.CreateCompilationUnits("beta", "1.0.0").Single();
+		}.CreateCompilationUnits("beta", "1.0.0", cancellation: TestContext.Current.CancellationToken).Single();
 
 		var binder = BindExternalPackageUnits([first, second]);
 		var alpha = binder.Context.StructTypes["Alpha.Token"];
@@ -342,7 +342,7 @@ public struct Handle {
 public Handle Echo(Handle value) { return value; }
 """);
 
-		var packageUnit = Assert.Single(PackageApiMetadata.FromCompilationUnits([producer]).CreateCompilationUnits("handles", "2.4.0"));
+		var packageUnit = Assert.Single(PackageApiMetadata.FromCompilationUnits([producer]).CreateCompilationUnits("handles", "2.4.0", cancellation: TestContext.Current.CancellationToken));
 		var consumer = Parse("""
 using Handles;
 
@@ -373,7 +373,7 @@ namespace NativeApi;
 public extern "C" global var int Counter;
 """);
 
-		var packageUnit = Assert.Single(PackageApiMetadata.FromCompilationUnits([producer]).CreateCompilationUnits("native-api", "1.0.0"));
+		var packageUnit = Assert.Single(PackageApiMetadata.FromCompilationUnits([producer]).CreateCompilationUnits("native-api", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var consumer = Parse("""
 using NativeApi;
 
@@ -439,7 +439,7 @@ public void Inferred(refvar int value)
 		Assert.False(plain.HasExplicitNoAlias);
 		Assert.False(Assert.Single(plain.Parameters).HasExplicitNoAlias);
 
-		var consumer = BindExternalPackageUnits(restored.CreateCompilationUnits("AliasApi", "1.0.0"));
+		var consumer = BindExternalPackageUnits(restored.CreateCompilationUnits("AliasApi", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		foreach (var (declaration, symbol) in consumer.Context.DeclaredFunctionSymbols)
 		{
 			if (declaration.Name is not ("AssertFunction" or "AssertParameter" or "Inferred"))

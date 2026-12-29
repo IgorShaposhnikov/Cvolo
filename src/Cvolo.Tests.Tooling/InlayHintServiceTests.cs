@@ -319,9 +319,10 @@ public sealed class InlayHintServiceTests
 			// The label is text, but the numbers behind it are also carried structurally so a client
 			// can render them in another notation without parsing the label.
 			Assert.NotNull(hints[1].FieldLayout);
-			Assert.Equal("Header", hints[1].FieldLayout!.ContainingTypeDisplay);
-			Assert.Equal("Length", hints[1].FieldLayout.FieldName);
-			Assert.Equal((4L, 4L, 4L, 3L), (hints[1].FieldLayout.Offset, hints[1].FieldLayout.Size, hints[1].FieldLayout.Alignment, hints[1].FieldLayout.PaddingBefore));
+			var fieldLayout = hints[1].FieldLayout!;
+			Assert.Equal("Header", fieldLayout.ContainingTypeDisplay);
+			Assert.Equal("Length", fieldLayout.FieldName);
+			Assert.Equal((4L, 4L, 4L, 3L), (fieldLayout.Offset, fieldLayout.Size, fieldLayout.Alignment, fieldLayout.PaddingBefore));
 
 			// The first field starts the type, so it has no padding before it and its label says so
 			// by omission.

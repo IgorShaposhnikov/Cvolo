@@ -238,7 +238,7 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 
 		// Unpack: compilationUnit -> declaration (FunctionDeclaration) -> body -> statement (ExpressionStatement) -> expression
 		var func = unit.Members[0] as FunctionDeclarationSyntax;
-		var stmt = func!.Body.Statements[0] as ExpressionStatementSyntax;
+		var stmt = func?.Body?.Statements[0] as ExpressionStatementSyntax;
 
 		// Recursively rewrite the parsed expression so nested interpolation is fully supported
 		return (ExpressionSyntax)Rewrite(stmt!.Expression);

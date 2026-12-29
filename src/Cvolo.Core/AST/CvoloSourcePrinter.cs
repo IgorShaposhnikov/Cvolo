@@ -670,8 +670,7 @@ public sealed class CvoloSourcePrinter
 
 		foreach (var parameter in parameters)
 		{
-			var hasBounds = constraints.TryGetValue(parameter, out var bounds);
-			if (hasBounds && bounds.Count > 0)
+			if (constraints.TryGetValue(parameter, out var bounds) && bounds is { Count: > 0 })
 			{
 				clauses.Add($" where {parameter} : {string.Join(", ", bounds)}");
 			}

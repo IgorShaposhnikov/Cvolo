@@ -38,7 +38,7 @@ public sealed class ContextualDefaultIdentityTests : CompilerTestBase
 			new UnionFieldSymbol("Some", TypeSymbol.Int, false)
 		]);
 		var plan = new DefaultabilityAnalyzer().GetDefaultPlan(
-			impostor, GeneralFormationContext.Instance, SafetyTier.Safe);
+			impostor, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 
 		Assert.False(plan.IsEligible);
 	}

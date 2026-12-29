@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using Antlr4.Runtime;
@@ -1533,7 +1534,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		CommonTokenStream tokenStream,
 		SyntaxErrorListener errorListener)
 	{
-		if (errorListener.RejectedDotIndices.Count == 0)
+		if (_compilationContext is null || errorListener.RejectedDotIndices.Count == 0)
 			return;
 
 		// Character ranges covered by extension blocks; a rejected dot inside one of them is some
@@ -2354,7 +2355,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 	private (
 		Dictionary<string, string> Defaults,
 		Dictionary<string, List<string>> Constraints) BuildWhereClauses(
-		IEnumerable<CvoloParser.WhereClauseContext?> whereClauses)
+		IEnumerable<CvoloParser.WhereClauseContext?>? whereClauses)
 	{
 		var defaults = new Dictionary<string, string>();
 		var constraints = new Dictionary<string, List<string>>();
@@ -3717,15 +3718,27 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 			return (0, null, "ulong");
 		}
 
-		return suffix switch
+		if (suffix is "u" or "U")
 		{
-			"u" or "U" => value <= uint.MaxValue ? (value, "uint", null) : (value, "uint", "uint"),
-			"l" or "L" => value <= long.MaxValue ? (value, "long", null) : (value, "long", "long"),
-			"ul" or "uL" or "Ul" or "UL" or "lu" or "lU" or "Lu" or "LU" => (value, "ulong", null),
-			_ => value <= int.MaxValue ? (value, null, null)
-				: value <= long.MaxValue ? (value, "long", null)
-				: (value, "long", null),
-		};
+			return value <= uint.MaxValue ? (value, "uint", null) : (value, "uint", "uint");
+		}
+
+		if (suffix is "l" or "L")
+		{
+			return value <= long.MaxValue ? (value, "long", null) : (value, "long", "long");
+		}
+
+		if (suffix is "ul" or "uL" or "Ul" or "UL" or "lu" or "lU" or "Lu" or "LU")
+		{
+			return (value, "ulong", null);
+		}
+
+		if (value <= int.MaxValue)
+		{
+			return (value, null, null);
+		}
+
+		return (value, "long", null);
 	}
 
 	/// <summary>
@@ -3940,7 +3953,10 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		{
 			var refTarget = GetTypeName(refVarTypeCtx.type());
 			var message = $"The mutable reference binding form 'refvar' cannot be combined with an explicit item type: 'foreach (refvar {refTarget} {itemName} ...)' is not allowed.";
-			_diagnostics.Report(_compilationContext, SpanOf(context), message, DiagnosticIds.TheMutableReferenceBindingFormRefvarCannotBeCombinedWithAnEx);
+			if (_compilationContext is not null)
+			{
+				_diagnostics.Report(_compilationContext, SpanOf(context), message, DiagnosticIds.TheMutableReferenceBindingFormRefvarCannotBeCombinedWithAnEx);
+			}
 
 			return new ForEachStatementSyntax(SpanOf(context), ForEachVariableKind.RefVar, null, itemName,
 				BuildExpression(context.expression()), BuildBlockStatement(context.blockStatement()), label);
@@ -3950,7 +3966,10 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		{
 			var refTarget = GetTypeName(readOnlyRefCtx.type());
 			var message = $"The mutable reference binding form 'refvar' cannot be combined with an explicit item type: 'foreach (refvar {refTarget} {itemName} ...)' is not allowed.";
-			_diagnostics.Report(_compilationContext, SpanOf(context), message, DiagnosticIds.TheMutableReferenceBindingFormRefvarCannotBeCombinedWithAnEx);
+			if (_compilationContext is not null)
+			{
+				_diagnostics.Report(_compilationContext, SpanOf(context), message, DiagnosticIds.TheMutableReferenceBindingFormRefvarCannotBeCombinedWithAnEx);
+			}
 
 			return new ForEachStatementSyntax(SpanOf(context), ForEachVariableKind.RefVar, null, itemName,
 				BuildExpression(context.expression()), BuildBlockStatement(context.blockStatement()), label);
@@ -5578,7 +5597,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 	/// <summary>
 	/// Checks whether an if or while head begins an incomplete condition header.
 	/// </summary>
-	private static bool IsIncompleteConditionHeader(bool isFunctionBodyBoundary, IToken current, IToken? next)
+	private static bool IsIncompleteConditionHeader(bool isFunctionBodyBoundary, IToken current, [NotNullWhen(true)] IToken? next)
 	{
 		if (!isFunctionBodyBoundary)
 			return false;
@@ -5759,7 +5778,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		bool recoveredIncompleteType,
 		bool isFunctionBodyBoundary,
 		IToken current,
-		IToken? next,
+		[NotNullWhen(true)] IToken? next,
 		IToken[] visible,
 		int index)
 	{
@@ -5800,7 +5819,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		bool recoveredIncompleteType,
 		bool isFunctionBodyBoundary,
 		IToken current,
-		IToken? next,
+		[NotNullWhen(true)] IToken? next,
 		IToken[] visible,
 		int index)
 	{
@@ -5840,7 +5859,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 		bool recoveredIncompleteType,
 		bool isFunctionBodyBoundary,
 		IToken current,
-		IToken? next)
+		[NotNullWhen(true)] IToken? next)
 	{
 		if (recoveredIncompleteType)
 			return false;
@@ -6009,7 +6028,7 @@ public sealed class AntlrSyntaxParser(IReadOnlyDictionary<int, (string TypeName,
 	/// <summary>
 	/// Checks whether the next token exists on a later physical line at a valid source offset.
 	/// </summary>
-	private static bool HasFollowingLineToken(bool atBoundary, IToken current, IToken? next)
+	private static bool HasFollowingLineToken(bool atBoundary, IToken current, [NotNullWhen(true)] IToken? next)
 	{
 		if (!atBoundary)
 			return false;

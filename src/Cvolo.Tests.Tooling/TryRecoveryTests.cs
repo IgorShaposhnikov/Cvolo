@@ -100,7 +100,7 @@ public sealed class TryRecoveryTests
 		var (document, fixture) = Open(source);
 		using (fixture)
 		{
-			Assert.Empty(document.GetDiagnostics().Where(IsSyntax));
+			Assert.DoesNotContain(document.GetDiagnostics(), IsSyntax);
 		}
 	}
 
@@ -124,8 +124,8 @@ public sealed class TryRecoveryTests
 			var syntax = document.GetDiagnostics().Where(IsSyntax).ToArray();
 			var start = source.IndexOf("    try", StringComparison.Ordinal) + 4;
 			var next = source.IndexOf("while (false)", start, StringComparison.Ordinal);
-			Assert.Single(syntax.Where(d => d.Location.Span.Start >= start
-				&& d.Location.Span.Start < next));
+			Assert.Single(syntax, d => d.Location.Span.Start >= start
+				&& d.Location.Span.Start < next);
 			Assert.DoesNotContain(syntax, d => d.Location.Span.Start >= next);
 		}
 	}

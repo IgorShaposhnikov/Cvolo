@@ -49,7 +49,7 @@ public sealed class MirAuthorityBoundaryTests
 	public void BodyGraphBoundaryRejectsStaleGraphRevision()
 	{
 		var (binder, executable, _) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n");
-		Assert.NotNull(executable.GetVerifiedModule());
+		Assert.NotNull(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Compute");
 		var key = BodyGraphBoundary.GetBodyGraphKey(binder.Context, declaration);
 		Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Verify, key, out var fresh));
@@ -81,7 +81,7 @@ public sealed class MirAuthorityBoundaryTests
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		Assert.False(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Verify, key, out _));
 
-		Assert.NotNull(executable.GetVerifiedModule());
+		Assert.NotNull(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Verify, key, out var verified));
 		Assert.NotNull(verified);
 		Assert.Equal(BodyGraphStatus.Success, verified!.Status);

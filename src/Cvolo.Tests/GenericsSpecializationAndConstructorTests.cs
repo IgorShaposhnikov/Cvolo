@@ -131,7 +131,7 @@ public sealed class GenericsSpecializationAndConstructorTests : CompilerTestBase
 		var specialization = context.MonomorphizedFunctions.Values
 			.Single(symbol => symbol.Name.StartsWith("Outer<int>.Map<", StringComparison.Ordinal));
 		Assert.Equal("long", specialization.ReturnType.Name);
-		Assert.Equal("long", Assert.Single(specialization.Parameters.Where(parameter => parameter.Name != "this")).Type.Name);
+		Assert.Equal("long", Assert.Single(specialization.Parameters, parameter => parameter.Name != "this").Type.Name);
 		Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.GetMonomorphizationState(specialization));
 
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
@@ -150,7 +150,7 @@ public sealed class GenericsSpecializationAndConstructorTests : CompilerTestBase
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 
 		var box = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<Counter>"));
-		Assert.Equal("Counter", Assert.Single(box.Fields.Where(field => field.Name == "Second")).Type.Name);
+		Assert.Equal("Counter", Assert.Single(box.Fields, field => field.Name == "Second").Type.Name);
 		Assert.Contains(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("ReadDefault<Counter", StringComparison.Ordinal));
 	}
 

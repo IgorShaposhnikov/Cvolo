@@ -51,7 +51,7 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 
 		foreach (var name in new[] { "Alpha.Read<int>", "Beta.Read<int>" })
 		{
-			var declaration = Assert.Single(context.MonomorphizedFunctionDecls.Where(decl => decl.Name == name));
+			var declaration = Assert.Single(context.MonomorphizedFunctionDecls, decl => decl.Name == name);
 			var symbol = context.GetGeneratedFunctionSymbol(declaration);
 
 			Assert.Same(context.MonomorphizedFunctions[name], symbol);
@@ -126,7 +126,7 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		{
 			var symbol = context.MonomorphizedFunctions[name];
 			Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(symbol));
-			Assert.Single(context.MonomorphizedExtensionDecls.Where(declaration => ReferenceEquals(context.GetGeneratedFunctionSymbol(declaration), symbol)));
+			Assert.Single(context.MonomorphizedExtensionDecls, declaration => ReferenceEquals(context.GetGeneratedFunctionSymbol(declaration), symbol));
 		}
 	}
 
@@ -249,7 +249,7 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		Assert.Equal(MonomorphizationState.Verified, context.GetSpecializationLifecycle(committed!));
 		Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(committed!));
 		Assert.Same(committed, context.MonomorphizedFunctions[committed!.Name]);
-		Assert.Single(context.MonomorphizedFunctionDecls.Where(declaration => declaration.Name == committed.Name));
+		Assert.Single(context.MonomorphizedFunctionDecls, declaration => declaration.Name == committed.Name);
 	}
 
 	private static CallExpressionSyntax FindCall(IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax> units)

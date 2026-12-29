@@ -1002,13 +1002,14 @@ public sealed class PackageApiMetadata
 				throw InvalidApiMetadata(message);
 			}
 
-			api.ValidateCallableDefaults();
-			api.ValidateDelegateMetadata();
-			api.ValidateSpecializationEvidence();
-			api.ValidateGenericMetadata();
+			var validatedApi = api!;
+			validatedApi.ValidateCallableDefaults();
+			validatedApi.ValidateDelegateMetadata();
+			validatedApi.ValidateSpecializationEvidence();
+			validatedApi.ValidateGenericMetadata();
 			var manifestMetadata = PackageMetadata.Read(archive);
-			api.ValidatePublishedTargetBoundaries(manifestMetadata);
-			var hasPublishedBoundary = api.HasPublishedBoundary();
+			validatedApi.ValidatePublishedTargetBoundaries(manifestMetadata);
+			var hasPublishedBoundary = validatedApi.HasPublishedBoundary();
 			if (hasPublishedBoundary && manifestMetadata.MetadataSchemaVersion != PackageMetadata.CurrentSchemaVersion)
 			{
 				var revisionDetail = $"Verified publication metadata requires manifest schema revision {PackageMetadata.CurrentSchemaVersion} but found {manifestMetadata.MetadataSchemaVersion?.ToString() ?? "missing"}. Rebuild the package.";
@@ -1019,7 +1020,7 @@ public sealed class PackageApiMetadata
 					revisionDetail);
 			}
 
-			return api;
+			return validatedApi;
 		}
 		catch (JsonException exception)
 		{

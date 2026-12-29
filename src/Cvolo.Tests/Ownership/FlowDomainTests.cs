@@ -57,8 +57,8 @@ public sealed class FlowDomainTests
 
 		var joined = domain.Join(left, right);
 		Assert.True(joined.SetEquals(common));
-		Assert.False(joined.Contains(2));
-		Assert.False(joined.Contains(3));
+		Assert.DoesNotContain(2, joined);
+		Assert.DoesNotContain(3, joined);
 
 		var weak = domain.Join(joined, ImmutableHashSet.Create(1, 2));
 		Assert.True(weak.SetEquals(common));
@@ -95,7 +95,7 @@ public sealed class FlowDomainTests
 			domain,
 			graph,
 			new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(1) },
-			(node, state) => node == 0 ? state.Add(2) : state);
+			(node, state) => node == 0 ? state.Add(2) : state, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(solve.Success);
 		Assert.True(solve.Result!.Reachability.SetEquals(new[] { 0, 1 }));
@@ -119,10 +119,10 @@ public sealed class FlowDomainTests
 
 		var first = FlowSolver.Solve(
 			domain, forwards, new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(1) },
-			(node, state) => node == 1 ? state.Add(2) : state);
+			(node, state) => node == 1 ? state.Add(2) : state, cancellationToken: TestContext.Current.CancellationToken);
 		var second = FlowSolver.Solve(
 			domain, backwards, new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(1) },
-			(node, state) => node == 1 ? state.Add(2) : state);
+			(node, state) => node == 1 ? state.Add(2) : state, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(first.Success);
 		Assert.True(second.Success);
@@ -145,7 +145,7 @@ public sealed class FlowDomainTests
 		var graph = FlowGraph<int>.Create([0, 1, 2, 3], [(0, 1), (1, 2), (2, 1), (1, 3)], 0);
 		var seeds = new Dictionary<int, ImmutableHashSet<int>> { [0] = ImmutableHashSet.Create(1) };
 
-		var budget = FlowSolver.Solve(domain, graph, seeds, (_, state) => state);
+		var budget = FlowSolver.Solve(domain, graph, seeds, (_, state) => state, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.False(budget.Success);
 		Assert.Null(budget.Result);
 		Assert.Equal(FlowSolveStatus.BudgetExceeded, budget.Failure!.Status);
@@ -189,7 +189,7 @@ public sealed class FlowDomainTests
 				[0] = ImmutableHashSet.Create(1),
 				[1] = ImmutableHashSet.Create(2)
 			},
-			(_, state) => state);
+			(_, state) => state, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.False(solve.Success);
 		Assert.Null(solve.Result);

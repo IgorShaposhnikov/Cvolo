@@ -236,7 +236,7 @@ public sealed class MirInvalidInjectionTests : Core.CompilerTestBase
 		using var generator = new CodeGenerator("invalid-release", new TargetLayout());
 		var executable = PrepareExecutable("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	private MirBody Lower(string fixture, string name)

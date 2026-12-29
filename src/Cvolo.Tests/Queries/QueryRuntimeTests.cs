@@ -714,7 +714,7 @@ public sealed class QueryRuntimeTests
 
 		var changed = edited.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, reads, TestContext.Current.CancellationToken);
 		Assert.Equal(20, changed.Value);
-		Assert.Equal(10, original.Get(definition, "body"));
+		Assert.Equal(10, original.Get(definition, "body", cancellation: TestContext.Current.CancellationToken));
 		GC.KeepAlive(original);
 	}
 

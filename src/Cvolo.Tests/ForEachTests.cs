@@ -37,7 +37,7 @@ public sealed class ForEachTests : CompilerTestBase
 
 public class NoGenericList
 {
-	public object[] arr;
+	public object[] arr = [];
 
 	public void Add(object item)
 	{
@@ -67,7 +67,7 @@ public class Num
 
 	public int CompareTo(Num? obj)
 	{
-		if (obj.GetType() != typeof(Num))
+		if (obj is null || obj.GetType() != typeof(Num))
 			return -1;
 
 		throw new NotImplementedException();

@@ -68,7 +68,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-owning-defaults", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/EmptyOwnerDefaults.cvl", generator, includeTaggedBase: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var formations = module.Plan.Bodies.SelectMany(body => body.Graph.Blocks
 			.SelectMany(block => block.Instructions).OfType<MirFormDefault>()
 			.Select(formation => (body.Graph, Formation: formation))).ToArray();
@@ -79,7 +79,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 		Assert.All(formations.Where(entry => MirTypeContracts.IsOwned(entry.Formation.Type, entry.Graph.StorageShapes)),
 			entry => Assert.True(HirDefaultRecipe.FormsWithoutActiveResources(entry.Formation.Type, entry.Graph.StorageShapes)));
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		var directory = Directory.CreateTempSubdirectory("cvolo-mir-owning-defaults-");
 		try
 		{
@@ -105,13 +105,13 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-tagged-array", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/TaggedArrayOwnerTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
 			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
 		Assert.Equal(4, forward.Abi.Return.OwnershipState!.Extent);
 		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_drop_array_check", ir);
 		Assert.Contains("mir_drop_active_variant", ir);
 		Assert.Contains("mir_move_live_slot", ir);
@@ -140,7 +140,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 		const string fixture = "MirEmission/CompleteArrayFieldTransport.cvl";
 		using var generator = new CodeGenerator("verified-array-field", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var ir = generator.Emit(executable.GetVerifiedModule(), file);
+		var ir = generator.Emit(executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken), file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_moved_field_state", ir);
 		Assert.Contains("mir_move_live_slot", ir);
 		Assert.Contains("mir_drop_array_check", ir);
@@ -191,7 +191,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-detached-callback-backing", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedCallbackBackingTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		var returns = module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
 			.Select(block => block.Terminator).OfType<MirReturn>()
@@ -203,7 +203,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 			Assert.Single(ret.TransferredBackings);
 		});
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_lambda_environment", ir);
 		Assert.Contains("mir_release_backing", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
@@ -230,7 +230,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity",
 			System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance));
 		Assert.Equal(original, generator.Module.PrintToString());
@@ -278,7 +278,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 		var altered = new PreparedExecutableCompilation(executable.Units, executable.Context, executable.HeapCleanupPlans, entries,
 			executable.Globals, null, executable.Functions, executable.Signatures, executable.Delegates, dependencies, coverage);
 
-		Assert.Throws<InvalidOperationException>(() => altered.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => altered.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -290,12 +290,12 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-detached-maps", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var conversions = executable.Context.Facts.FunctionConversions.ToArray();
 		Assert.True(executable.Context.Facts.IsFrozen);
 		Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter);
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Equal(conversions, executable.Context.Facts.FunctionConversions);
 		Assert.True(generator.VerifiedSemanticMapsDetached);
@@ -314,7 +314,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-static-root", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(3, module.Demand.Globals.Length);
 		Assert.All(module.Demand.Globals, global =>
 		{
@@ -322,7 +322,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 			Assert.DoesNotContain(module.Plan.Bodies, body => body.Graph.StorageShapes.ContainsKey(global.Type.Identity));
 		});
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("@Unused", ir);
 		Assert.Contains("@Nested", ir);
 		Assert.Contains("@Repeated", ir);
@@ -355,7 +355,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-runtime-demand", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		if (allocation)
 		{
@@ -370,7 +370,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 			module.ValidateFreestanding();
 		}
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(allocation, ir.Contains("@malloc(", StringComparison.Ordinal));
 		Assert.Equal(allocation, ir.Contains("@free(", StringComparison.Ordinal));
 		Assert.DoesNotContain("@memset(", ir);
@@ -428,7 +428,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-checked-entry", new TargetLayout(), checkedFfiBounds: checkedFfiBounds);
 		var (executable, file) = Prepare("MirEmission/CheckedNativeEntry.cvl", generator);
-		var module = executable.GetVerifiedModule(checkedFfiBounds);
+		var module = executable.GetVerifiedModule(checkedFfiBounds, cancellationToken: TestContext.Current.CancellationToken);
 		if (checkedFfiBounds)
 		{
 			var entry = Assert.Single(module.CheckedFfiEntries);
@@ -440,7 +440,7 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 			Assert.Empty(module.CheckedFfiEntries);
 		}
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Equal(checkedFfiBounds, ir.Contains("mir_ffi_trap", StringComparison.Ordinal));
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
@@ -478,14 +478,14 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var generator = new CodeGenerator("verified-destructor-revision", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var original = generator.Module.PrintToString();
 		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
 
 		structure.HasDestructor = true;
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken));
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -520,12 +520,12 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 	{
 		using var producer = new CodeGenerator("verified-producer", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", producer);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		using var consumer = new CodeGenerator("verified-consumer", new TargetLayout(),
 			definedGlobalNames: new HashSet<string>(StringComparer.Ordinal));
 		var original = consumer.Module.PrintToString();
 
-		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file));
+		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken));
 		Assert.Equal(original, consumer.Module.PrintToString());
 	}
 

@@ -80,7 +80,7 @@ public sealed class DeclarationLayoutVerificationTests
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
 		executable.ValidateForEmission();
-		var moduleProof = executable.GetVerifiedModule();
+		var moduleProof = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var contracts = moduleProof.PhysicalContracts;
 
 		TypeSymbol type = typeName switch
@@ -104,7 +104,7 @@ public sealed class DeclarationLayoutVerificationTests
 
 		var exception = Assert.Throws<InvalidOperationException>(() =>
 		{
-			generator.Emit(moduleProof, file);
+			generator.Emit(moduleProof, file, cancellationToken: TestContext.Current.CancellationToken);
 		});
 		Assert.Contains(typeName, exception.Message);
 		Assert.Contains(expectedMessage, exception.Message);

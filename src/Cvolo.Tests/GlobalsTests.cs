@@ -385,10 +385,11 @@ public sealed class GlobalsTests : CompilerTestBase
 		var (_, context) = AnalyzeProject(matrixFile);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var holder = context.ResolveType("Holder");
-		Assert.Equal(0, context.LayoutService.TryGetFieldOffset(holder, ["Count"]));
-		Assert.Equal(4, context.LayoutService.TryGetFieldOffset(holder, ["Weight"]));
-		Assert.Equal(8, context.LayoutService.TryGetFieldOffset(holder, ["Precision"]));
-		Assert.Equal(16, context.LayoutService.TryGetFieldOffset(holder, ["Selected"]));
+		Assert.NotNull(holder);
+		Assert.Equal(0, context.LayoutService.TryGetFieldOffset(holder, ["Count"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(4, context.LayoutService.TryGetFieldOffset(holder, ["Weight"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(8, context.LayoutService.TryGetFieldOffset(holder, ["Precision"], cancellation: TestContext.Current.CancellationToken));
+		Assert.Equal(16, context.LayoutService.TryGetFieldOffset(holder, ["Selected"], cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(42UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Scalar"].StaticInitializer!.Value.Value).Bits);
 		Assert.Equal(0x80000000UL, Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroSingle"].StaticInitializer!.Value.Value).Bits);
 		Assert.Equal(0x8000000000000000UL, Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroWide"].StaticInitializer!.Value.Value).Bits);

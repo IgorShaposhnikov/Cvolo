@@ -26,7 +26,7 @@ public sealed class BorrowLivenessTests
 		var handle = RetentionNode.Borrow(0);
 		var program = Program(0, [], Block(0, BorrowLivenessOperation.Use(handle, receiver: true)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveBefore(0, handle));
 		Assert.False(result.IsLiveAfter(0, handle));
@@ -42,7 +42,7 @@ public sealed class BorrowLivenessTests
 			Block(0),
 			Block(1, BorrowLivenessOperation.Use(handle)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveAfter(0, handle));
 		Assert.False(result.CanExpire(handle, 0));
@@ -59,11 +59,11 @@ public sealed class BorrowLivenessTests
 			Block(1, BorrowLivenessOperation.Use(handle)),
 			Block(2));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveAfter(0, handle));
 		Assert.True(result.IsLiveBefore(1, handle));
-		Assert.True(result.Reachability.Contains(2));
+		Assert.Contains(2, result.Reachability);
 		Assert.False(result.IsLiveAfter(2, handle));
 	}
 
@@ -75,7 +75,7 @@ public sealed class BorrowLivenessTests
 		var program = Program(0, [], Block(0,
 			BorrowLivenessOperation.UnknownEffect([handle])));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveBefore(0, handle));
 		Assert.Contains(handle, result.RequiredAt(0, 0, RetentionGraph.Empty));
@@ -90,11 +90,11 @@ public sealed class BorrowLivenessTests
 			Block(0),
 			Block(1, BorrowLivenessOperation.Use(handle)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveBefore(0, handle));
 		Assert.True(result.IsLiveAfter(0, handle));
-		Assert.True(result.Reachability.Contains(1));
+		Assert.Contains(1, result.Reachability);
 	}
 
 	/// <summary>A reachable loop without uses still converges to empty liveness.</summary>
@@ -106,10 +106,10 @@ public sealed class BorrowLivenessTests
 			Block(0),
 			Block(1));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
-		Assert.True(result.Reachability.Contains(0));
-		Assert.True(result.Reachability.Contains(1));
+		Assert.Contains(0, result.Reachability);
+		Assert.Contains(1, result.Reachability);
 		Assert.False(result.IsLiveBefore(0, handle));
 		Assert.False(result.IsLiveAfter(1, handle));
 	}
@@ -123,7 +123,7 @@ public sealed class BorrowLivenessTests
 			Block(0, BorrowLivenessOperation.WeakKillHandle(handle)),
 			Block(1, BorrowLivenessOperation.Use(handle)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveBefore(0, handle));
 		Assert.True(result.IsLiveAfter(0, handle));
@@ -143,7 +143,7 @@ public sealed class BorrowLivenessTests
 			.Bind(second, ProvenanceFact.FromDependencies([backing]));
 		var program = Program(0, [], Block(0, BorrowLivenessOperation.Use(second)));
 
-		var result = BorrowLiveness.Analyze(program, graph);
+		var result = BorrowLiveness.Analyze(program, graph, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.Contains(second, result.LiveBefore(0));
 		Assert.DoesNotContain(first, result.LiveBefore(0));
@@ -160,7 +160,7 @@ public sealed class BorrowLivenessTests
 			Block(1, BorrowLivenessOperation.Use(handle)),
 			Block(2));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.False(result.CanExpire(handle, 0));
 		Assert.True(result.CanExpire(handle, 1));
@@ -191,9 +191,9 @@ public sealed class BorrowLivenessTests
 		var handle = RetentionNode.Borrow(1);
 		var program = Program(0, [], Block(0, BorrowLivenessOperation.Use(handle, receiver: true)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
-		Assert.True(result.RequiredAt(0, 0, RetentionGraph.Empty).Contains(handle));
+		Assert.Contains(handle, result.RequiredAt(0, 0, RetentionGraph.Empty));
 		Assert.Contains(handle, result.LiveBefore(0));
 	}
 
@@ -207,11 +207,11 @@ public sealed class BorrowLivenessTests
 			Block(1),
 			Block(2, BorrowLivenessOperation.Use(handle)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.False(result.CanExpire(handle, 1));
 		Assert.True(result.IsLiveAfter(1, handle));
-		Assert.True(result.RequiredAt(1, 0, RetentionGraph.Empty).Contains(handle));
+		Assert.Contains(handle, result.RequiredAt(1, 0, RetentionGraph.Empty));
 	}
 
 	/// <summary>Nested expressions and multiple successors keep the reference demanded.</summary>
@@ -224,7 +224,7 @@ public sealed class BorrowLivenessTests
 			Block(1, BorrowLivenessOperation.Use(handle, cleanup: true)),
 			Block(2, BorrowLivenessOperation.Use(handle, capture: true)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.IsLiveAfter(0, handle));
 		Assert.False(result.CanExpire(handle, 0));
@@ -240,9 +240,9 @@ public sealed class BorrowLivenessTests
 			Block(1),
 			Block(2));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
-		Assert.True(result.Reachability.Contains(0));
+		Assert.Contains(0, result.Reachability);
 		Assert.False(result.CanExpire(handle, 2, [handle]));
 		Assert.True(result.CanExpire(handle, 2));
 	}
@@ -258,10 +258,10 @@ public sealed class BorrowLivenessTests
 			Block(2),
 			Block(3, BorrowLivenessOperation.Use(handle)));
 
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
-		Assert.False(result.Reachability.Contains(2));
-		Assert.False(result.Reachability.Contains(3));
+		Assert.DoesNotContain(2, result.Reachability);
+		Assert.DoesNotContain(3, result.Reachability);
 		Assert.DoesNotContain(2, result.Result.InStates.Keys);
 		Assert.False(result.CanExpire(handle, 3));
 	}
@@ -272,7 +272,7 @@ public sealed class BorrowLivenessTests
 	{
 		var handle = RetentionNode.Borrow(6);
 		var program = Program(0, [], Block(0, BorrowLivenessOperation.Use(handle)));
-		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty);
+		var result = BorrowLiveness.Analyze(program, RetentionGraph.Empty, cancellationToken: TestContext.Current.CancellationToken);
 
 		Assert.True(result.Result.Matches(result.GraphRevision, result.Result.BodyInstance, result.PolicyRevision));
 		Assert.False(result.Result.Matches(new object(), result.Result.BodyInstance, result.PolicyRevision));

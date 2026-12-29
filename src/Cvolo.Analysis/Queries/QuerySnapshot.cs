@@ -395,7 +395,6 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private long _releasedEntries;
 	private long _inFlight;
 	private long _totalEvaluationTicks;
-	private long _observedOperations;
 	// A weak ancestor link permits reuse while the previous revision is live without
 	// pinning an unbounded chain of obsolete compilation snapshots.
 	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);

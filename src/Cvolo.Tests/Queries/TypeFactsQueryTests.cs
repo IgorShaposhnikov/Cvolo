@@ -39,7 +39,7 @@ public sealed class TypeFactsQueryTests
 		context.CurrentNamespace = null;
 
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-		var local = Assert.Single(function.Body.Statements.OfType<VariableDeclarationSyntax>());
+		var local = Assert.Single(function.Body!.Statements.OfType<VariableDeclarationSyntax>());
 		var call = Assert.IsType<CallExpressionSyntax>(local.Initializer);
 		var symbol = context.VariableSymbols[local];
 		var target = context.Facts.Calls[call];
@@ -146,23 +146,23 @@ public sealed class TypeFactsQueryTests
 		var inputs = new QueryInputs();
 		var first = new QuerySnapshot(inputs);
 		var oldType = new StructTypeSymbol("Value", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
-		var oldPlan = new DefaultabilityAnalyzer(first).GetDefaultPlan(oldType, GeneralFormationContext.Instance, SafetyTier.Unsafe);
+		var oldPlan = new DefaultabilityAnalyzer(first).GetDefaultPlan(oldType, GeneralFormationContext.Instance, SafetyTier.Unsafe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(oldPlan.IsEligible);
 
 		var second = first.ApplyChanges(inputs);
 		var type = new StructTypeSymbol("Value", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
 		var formation = new EmbeddedFormationContext("current");
 		var analyzer = new DefaultabilityAnalyzer(second);
-		var plan = analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe);
+		var plan = analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(plan.IsEligible);
 		Assert.Same(type, plan.Type);
 		Assert.Same(formation, plan.Context);
 		Assert.True(second.Statistics.Reuses > 0);
 
 		type.HasDestructor = true;
-		Assert.False(analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe).IsEligible);
+		Assert.False(analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe, cancellation: TestContext.Current.CancellationToken).IsEligible);
 		type.HasDestructor = false;
-		var imported = analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe, _ => true);
+		var imported = analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe, _ => true, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(DefaultabilityState.Unverified, imported.State);
 	}
 
@@ -350,21 +350,21 @@ public sealed class TypeFactsQueryTests
 		var type = new StructTypeSymbol("QueryStorage", [new StructFieldSymbol("A", TypeSymbol.Int)]);
 		first.StructTypes[type.Name] = type;
 		var expression = new SizeofExpressionSyntax(new TextSpan(0, 0), type.Name);
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out var size));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out var size, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(4L, size);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		var current = new StructTypeSymbol(type.Name, [new StructFieldSymbol("A", TypeSymbol.Int)]);
 		next.StructTypes[current.Name] = current;
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(4L, size);
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Reuses);
 
 		current.PopulateFields([new StructFieldSymbol("A", TypeSymbol.Long)]);
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(8L, size);
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out size));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out size, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(4L, size);
 		GC.KeepAlive(first);
 	}
@@ -382,21 +382,21 @@ public sealed class TypeFactsQueryTests
 		var zero = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("A", default)]);
 		var missing = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("B", default)]);
 
-		var value = ConstantExpressionEvaluator.Evaluate(zero, first, IntegerConstantPolicy.NumericProbe);
+		var value = ConstantExpressionEvaluator.Evaluate(zero, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(0L, (long)Assert.IsType<IntegerConstant>(value.Value).Value);
-		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(missing, first, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(missing, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.StructTypes[type.Name] = new StructTypeSymbol(type.Name, [new StructFieldSymbol("B", TypeSymbol.Long)]);
-		var restored = ConstantExpressionEvaluator.Evaluate(missing, next, IntegerConstantPolicy.NumericProbe);
+		var restored = ConstantExpressionEvaluator.Evaluate(missing, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(0L, (long)Assert.IsType<IntegerConstant>(restored.Value).Value);
-		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(zero, next, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(zero, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 
 		next.PushGenericScope("function", "LayoutOf", ["T"]);
 		try
 		{
 			var open = new SizeofExpressionSyntax(default, "T");
-			var dependent = ConstantExpressionEvaluator.EvaluateDefaultArgument(open, TypeSymbol.NUInt, next);
+			var dependent = ConstantExpressionEvaluator.EvaluateDefaultArgument(open, TypeSymbol.NUInt, next, cancellation: TestContext.Current.CancellationToken);
 			Assert.Equal(next.ResolveType("T")!.Identity, Assert.IsType<ConstantDependent>(dependent.Value).Type);
 		}
 		finally
@@ -404,7 +404,7 @@ public sealed class TypeFactsQueryTests
 			next.PopGenericScope();
 		}
 
-		var concrete = ConstantExpressionEvaluator.EvaluateDefaultArgument(new SizeofExpressionSyntax(default, "long"), TypeSymbol.NUInt, next);
+		var concrete = ConstantExpressionEvaluator.EvaluateDefaultArgument(new SizeofExpressionSyntax(default, "long"), TypeSymbol.NUInt, next, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(concrete.Value).Value);
 		GC.KeepAlive(first);
 	}
@@ -422,8 +422,8 @@ public sealed class TypeFactsQueryTests
 
 		var size = new SizeofExpressionSyntax(default, type.Name);
 		var offset = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("First", default)]);
-		var sizeValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(size, context, type).Value);
-		var offsetValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(offset, context, type).Value);
+		var sizeValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(size, context, type, cancellation: TestContext.Current.CancellationToken).Value);
+		var offsetValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(offset, context, type, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(4L, (long)sizeValue.Value);
 		Assert.Equal(0L, (long)offsetValue.Value);
 
@@ -451,14 +451,14 @@ public sealed class TypeFactsQueryTests
 		var first = new BindingContext();
 		first.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
 		var expression = new SizeofExpressionSyntax(default, "nint");
-		var firstResult = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe);
+		var firstResult = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		var firstValue = Assert.IsType<IntegerConstant>(firstResult.Value);
 		Assert.Equal(4L, (long)firstValue.Value);
 		Assert.Equal(32, firstValue.Width);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
-		var nextResult = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe);
+		var nextResult = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		var nextValue = Assert.IsType<IntegerConstant>(nextResult.Value);
 		Assert.Equal(8L, (long)nextValue.Value);
 		Assert.Equal(64, nextValue.Width);
@@ -478,13 +478,13 @@ public sealed class TypeFactsQueryTests
 		first.StructTypes[recursive.Name] = recursive;
 		var expression = new SizeofExpressionSyntax(default, recursive.Name);
 
-		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		next.StructTypes[recursive.Name] = new StructTypeSymbol(recursive.Name, [new StructFieldSymbol("Value", TypeSymbol.Int)]);
-		var repaired = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe).Value);
+		var repaired = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		Assert.Equal(4L, (long)repaired.Value);
-		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken).Value);
 		GC.KeepAlive(first);
 	}
 
@@ -499,11 +499,11 @@ public sealed class TypeFactsQueryTests
 		var context = new BindingContext(snapshot);
 		var expression = new SizeofExpressionSyntax(default, "int");
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantResourceLimit>(result.Value);
 		Assert.Equal(0L, snapshot.GetFamilyStatistics("constant.storage").Computations);
 
-		var independent = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 7), context, IntegerConstantPolicy.NumericProbe);
+		var independent = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 7), context, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(7L, (long)Assert.IsType<IntegerConstant>(independent.Value).Value);
 	}
 
@@ -518,7 +518,7 @@ public sealed class TypeFactsQueryTests
 		using var cancellation = new CancellationTokenSource();
 		var first = new BindingContext(new QuerySnapshot(new QueryInputs(), observer: new CancelStorageReuseObserver(cancellation)));
 		var expression = new SizeofExpressionSyntax(default, "long");
-		var initial = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe);
+		var initial = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(initial.Value).Value);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
@@ -527,7 +527,7 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Reuses);
 		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
 
-		var retry = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe);
+		var retry = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe, cancellation: TestContext.Current.CancellationToken);
 		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(retry.Value).Value);
 		GC.KeepAlive(first);
 	}
@@ -629,19 +629,19 @@ public sealed class TypeFactsQueryTests
 		var span = new TextSpan(0, 0);
 		var maximum = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Max");
 		var count = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Count");
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out var value));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out var value, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(3L, value);
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(2L, value);
 
 		type.IsFlags = true;
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(1L, value);
 		variants[1] = new EnumVariantSymbol("B", 8);
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out value));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out value, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(8L, value);
 		variants[1] = new EnumVariantSymbol("B", -1);
-		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _, cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -661,9 +661,9 @@ public sealed class TypeFactsQueryTests
 		var maximum = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, enumeration.Name), "Max");
 
 		Assert.Equal(2, context.RequireEnumMetadata(enumeration, "Count"));
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out var extent));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out var extent, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(2L, extent);
-		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _, cancellation: TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -677,7 +677,7 @@ public sealed class TypeFactsQueryTests
 		var context = new BindingContext(snapshot);
 		var enumeration = new EnumTypeSymbol("BudgetEnum", [new("First", 1)], TypeSymbol.Int);
 
-		var result = ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Count", context, IntegerConstantPolicy.GlobalInitializer);
+		var result = ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Count", context, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken);
 		Assert.IsType<ConstantResourceLimit>(result.Value);
 		Assert.Equal(0L, snapshot.GetFamilyStatistics("constant.enum.metadata").Computations);
 
@@ -939,29 +939,29 @@ public sealed class TypeFactsQueryTests
 		var native = new DelegateTypeSymbol("Fn", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: true, callingConvention: "C");
 		var analyzer = new DefaultabilityAnalyzer();
 
-		var plain = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var plain = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(plain.IsEligible);
 		Assert.Equal(DefaultabilityState.Ineligible, plain.State);
 		Assert.Contains("non-null", plain.Reason!, StringComparison.OrdinalIgnoreCase);
 
 		var option = new UnionTypeSymbol("Option<Handler>", [new UnionFieldSymbol("None", TypeSymbol.Void, true), new UnionFieldSymbol("Some", safe, false)]);
 		option.IsCanonicalOption = true;
-		var optional = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var optional = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(optional.IsEligible);
 
 		var array = new Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol(safe, 2);
-		var arrayPlan = analyzer.GetDefaultPlan(array, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var arrayPlan = analyzer.GetDefaultPlan(array, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(arrayPlan.IsEligible);
 		Assert.Contains("not defaultable", arrayPlan.Reason!, StringComparison.OrdinalIgnoreCase);
 
 		var holder = new StructTypeSymbol("Holder", [new StructFieldSymbol("Callback", safe)]);
-		var holderPlan = analyzer.GetDefaultPlan(holder, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var holderPlan = analyzer.GetDefaultPlan(holder, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(holderPlan.IsEligible);
 		Assert.Contains("field 'Callback'", holderPlan.Reason!, StringComparison.OrdinalIgnoreCase);
 
-		var nativeSafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var nativeSafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(nativeSafe.IsEligible);
-		var nativeUnsafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Unsafe);
+		var nativeUnsafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Unsafe, cancellation: TestContext.Current.CancellationToken);
 		Assert.True(nativeUnsafe.IsEligible);
 	}
 
@@ -1056,11 +1056,11 @@ public sealed class TypeFactsQueryTests
 		firstContext.StructTypes[storage.Name] = storage;
 
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
-			new SizeofExpressionSyntax(new TextSpan(0, 0), storage.Name), firstContext, out var firstSize));
+			new SizeofExpressionSyntax(new TextSpan(0, 0), storage.Name), firstContext, out var firstSize, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(4L, firstSize);
 		var enumAccess = new MemberAccessExpressionSyntax(
 			new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), enumeration.Name), "Max");
-		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(enumAccess, firstContext, out var firstMax));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(enumAccess, firstContext, out var firstMax, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(5L, firstMax);
 
 		var second = first.ApplyChanges(inputs);
@@ -1071,12 +1071,12 @@ public sealed class TypeFactsQueryTests
 		var reusedStorage = new StructTypeSymbol("RevisionStorage", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
 		secondContext.StructTypes[reusedStorage.Name] = reusedStorage;
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
-			new SizeofExpressionSyntax(new TextSpan(0, 0), reusedStorage.Name), secondContext, out var reusedSize));
+			new SizeofExpressionSyntax(new TextSpan(0, 0), reusedStorage.Name), secondContext, out var reusedSize, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(4L, reusedSize);
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
 			new MemberAccessExpressionSyntax(
 				new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), reusedEnum.Name), "Max"),
-			secondContext, out var reusedMax));
+			secondContext, out var reusedMax, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(5L, reusedMax);
 		Assert.True(second.GetFamilyStatistics("constant.storage").Reuses > 0);
 		Assert.True(second.GetFamilyStatistics("constant.enum.metadata").Reuses > 0);
@@ -1089,12 +1089,12 @@ public sealed class TypeFactsQueryTests
 		var changedStorage = new StructTypeSymbol("RevisionStorage", [new StructFieldSymbol("Value", TypeSymbol.Long)]);
 		thirdContext.StructTypes[changedStorage.Name] = changedStorage;
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
-			new SizeofExpressionSyntax(new TextSpan(0, 0), changedStorage.Name), thirdContext, out var changedSize));
+			new SizeofExpressionSyntax(new TextSpan(0, 0), changedStorage.Name), thirdContext, out var changedSize, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(8L, changedSize);
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
 			new MemberAccessExpressionSyntax(
 				new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), changedEnum.Name), "Max"),
-			thirdContext, out var changedMax));
+			thirdContext, out var changedMax, cancellation: TestContext.Current.CancellationToken));
 		Assert.Equal(8L, changedMax);
 		Assert.True(third.GetFamilyStatistics("constant.storage").Computations > 0);
 		Assert.True(third.GetFamilyStatistics("constant.enum.metadata").Computations > 0);
@@ -1118,7 +1118,7 @@ public sealed class TypeFactsQueryTests
 		var member = new MemberAccessExpressionSyntax(
 			new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), enumeration.Name), "Max");
 		Assert.IsType<IntegerConstant>(
-			ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Max", firstContext, IntegerConstantPolicy.GlobalInitializer).Value);
+			ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Max", firstContext, IntegerConstantPolicy.GlobalInitializer, cancellation: TestContext.Current.CancellationToken).Value);
 
 		var second = first.ApplyChanges(new QueryInputs());
 		var secondContext = new BindingContext(second);
@@ -1144,7 +1144,7 @@ public sealed class TypeFactsQueryTests
 		var exhausted = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(MaxWork: 0));
 		var analyzer = new DefaultabilityAnalyzer(exhausted);
 		Assert.Throws<QueryBudgetExceededException>(() =>
-			analyzer.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Unsafe));
+			analyzer.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Unsafe, cancellation: TestContext.Current.CancellationToken));
 
 		using var cancellation = new CancellationTokenSource();
 		cancellation.Cancel();

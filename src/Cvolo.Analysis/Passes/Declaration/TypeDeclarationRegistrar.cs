@@ -458,8 +458,11 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Locates the declared type name inside a declaration span so diagnostics can point at the written name.
 	/// </summary>
-	private TextSpan DeclaredTypeSpan(TextSpan declaration, string typeName)
+	private TextSpan DeclaredTypeSpan(TextSpan declaration, string? typeName)
 	{
+		if (string.IsNullOrEmpty(typeName))
+			return declaration;
+
 		var source = context.FileContexts[context.CurrentUnit!].Source;
 		if (declaration.Start < 0 || declaration.Start >= source.Length)
 			return declaration;
@@ -800,7 +803,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				continue;
 			}
 
-			TypeSymbol fieldType;
+			TypeSymbol? fieldType;
 			var isVoidVariant = field.Type == "void";
 			if (isVoidVariant)
 			{
@@ -821,7 +824,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			}
 			else
 			{
-				fieldType = context.ResolveType(field.Type ?? "");
+				fieldType = context.ResolveType(field.Type ?? string.Empty);
 				if (fieldType is null)
 				{
 					var message = $"Unknown type '{field.Type}' of field '{field.Name}' in union '{unionDeclaration.Name}'";

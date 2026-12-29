@@ -190,6 +190,7 @@ public sealed class QueryAcceptanceTests
 	}
 
 	private static void AssertExactDependencies<TKey>(QuerySnapshot snapshot, QueryDefinition<TKey, int> definition, params object[] expected)
+		where TKey : notnull
 	{
 		var actual = snapshot.InspectDependencies(definition, default!).Select(dependency => dependency.Key).ToArray();
 		Assert.Equal(expected.Length, actual.Length);

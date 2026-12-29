@@ -20,7 +20,7 @@ public sealed class NativeInteropToolingTests
 	public void PackageMetadata_ReconstructsNativeInteropAstForTooling()
 	{
 		var metadata = ExternalPackageToolingFixture.NativeSurface();
-		var unit = Assert.Single(metadata.CreateCompilationUnits("NativeApi", "1.0.0"));
+		var unit = Assert.Single(metadata.CreateCompilationUnits("NativeApi", "1.0.0", cancellation: TestContext.Current.CancellationToken));
 		var members = unit.NamespaceDeclaration!.Members;
 
 		var nativeDelegate = Assert.Single(members.OfType<DelegateDeclarationSyntax>());

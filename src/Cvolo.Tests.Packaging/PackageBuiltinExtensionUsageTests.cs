@@ -60,8 +60,7 @@ public extension Label {
 		var templateUnit = Assert.Single(PackageTemplateSource.Read(archive, "Labels", "1.0.0"));
 		var extension = Assert.Single(
 			templateUnit.NamespaceDeclaration!.Members
-				.OfType<ExtensionDeclarationSyntax>()
-				.Where(declaration => declaration.ExtendedTypeName == "Label"));
+				.OfType<ExtensionDeclarationSyntax>(), declaration => declaration.ExtendedTypeName == "Label");
 		var method = Assert.Single(extension.Methods);
 		Assert.Equal("WriteTo", method.Name);
 		Assert.True(method.HasBody);

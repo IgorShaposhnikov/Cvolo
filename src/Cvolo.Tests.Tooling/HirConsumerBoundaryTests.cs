@@ -26,6 +26,7 @@ public sealed class HirConsumerBoundaryTests
 		var document = snapshot.GetDocument(documentId);
 		var context = snapshot.GetAnalysis().BinderContext!;
 		var unit = snapshot.GetAnalysis().UnitsByDocument[documentId];
+		Assert.NotNull(unit);
 		var call = Assert.Single(Descendants(unit).OfType<CallExpressionSyntax>(), candidate => candidate.FunctionName == "Compute");
 		var hirCall = Assert.IsType<HirCall>(context.GetHirCall(call));
 		var selection = hirCall.Selection;

@@ -495,57 +495,43 @@ internal static class MirStructuralVerifier
 					&& comparison.Left != comparison.Right
 					&& ValueExists(comparison.Left, values) && ValueExists(comparison.Right, values);
 			case MirStringConcatenation concatenation:
-				return ValueExists(concatenation.Left, values) && ValueExists(concatenation.Right, values)
-					&& ValueType(concatenation.Left, values).Equals(TypeSymbol.String.Identity)
-					&& ValueType(concatenation.Right, values).Equals(TypeSymbol.String.Identity);
+				return ValueHasType(concatenation.Left, TypeSymbol.String.Identity, values)
+					&& ValueHasType(concatenation.Right, TypeSymbol.String.Identity, values);
 			case MirStringLength length:
 				return length.Type.Equals(TypeSymbol.Int.Identity)
-					&& ValueExists(length.Value, values)
-					&& ValueType(length.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(length.Value, TypeSymbol.String.Identity, values);
 			case MirStringClone clone:
 				return clone.Type.Equals(TypeSymbol.String.Identity)
-					&& ValueExists(clone.Value, values)
-					&& ValueType(clone.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(clone.Value, TypeSymbol.String.Identity, values);
 			case MirStringAsCString cString:
 				return cString.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity)
-					&& ValueExists(cString.Value, values)
-					&& ValueType(cString.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(cString.Value, TypeSymbol.String.Identity, values);
 			case MirStringAsUtf8Pointer utf8Pointer:
 				return utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity)
-					&& ValueExists(utf8Pointer.Value, values)
-					&& ValueType(utf8Pointer.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(utf8Pointer.Value, TypeSymbol.String.Identity, values);
 			case MirStringTryAsCString tryAsCString:
 				return body.StorageShapes.GetValueOrDefault(tryAsCString.Type) is HirResultShape tryResult
 					&& tryResult.Ok.Payload.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity)
-					&& ValueExists(tryAsCString.Value, values)
-					&& ValueType(tryAsCString.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(tryAsCString.Value, TypeSymbol.String.Identity, values);
 			case MirStringByteView byteView:
 				var viewElement = byteView.AsNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
 				return byteView.Type.Equals(new SliceTypeSymbol(viewElement).Identity)
-					&& ValueExists(byteView.Value, values)
-					&& ValueType(byteView.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(byteView.Value, TypeSymbol.String.Identity, values);
 			case MirStringScalarAt scalarAt:
 				return scalarAt.Type.Equals(TypeSymbol.Char.Identity)
-					&& ValueExists(scalarAt.Value, values)
-					&& ValueType(scalarAt.Value, values).Equals(TypeSymbol.String.Identity)
-					&& ValueExists(scalarAt.Index, values)
-					&& ValueType(scalarAt.Index, values).Equals(TypeSymbol.Int.Identity);
+					&& ValueHasType(scalarAt.Value, TypeSymbol.String.Identity, values)
+					&& ValueHasType(scalarAt.Index, TypeSymbol.Int.Identity, values);
 			case MirStringByteLength byteLength:
 				return byteLength.Type.Equals(TypeSymbol.Int.Identity)
-					&& ValueExists(byteLength.Value, values)
-					&& ValueType(byteLength.Value, values).Equals(TypeSymbol.String.Identity);
+					&& ValueHasType(byteLength.Value, TypeSymbol.String.Identity, values);
 			case MirStringScalarAtOffset scalarAtOffset:
 				return scalarAtOffset.Type.Equals(TypeSymbol.Char.Identity)
-					&& ValueExists(scalarAtOffset.Value, values)
-					&& ValueType(scalarAtOffset.Value, values).Equals(TypeSymbol.String.Identity)
-					&& ValueExists(scalarAtOffset.Offset, values)
-					&& ValueType(scalarAtOffset.Offset, values).Equals(TypeSymbol.Int.Identity);
+					&& ValueHasType(scalarAtOffset.Value, TypeSymbol.String.Identity, values)
+					&& ValueHasType(scalarAtOffset.Offset, TypeSymbol.Int.Identity, values);
 			case MirStringScalarWidthAt scalarWidth:
 				return scalarWidth.Type.Equals(TypeSymbol.Int.Identity)
-					&& ValueExists(scalarWidth.Value, values)
-					&& ValueType(scalarWidth.Value, values).Equals(TypeSymbol.String.Identity)
-					&& ValueExists(scalarWidth.Offset, values)
-					&& ValueType(scalarWidth.Offset, values).Equals(TypeSymbol.Int.Identity);
+					&& ValueHasType(scalarWidth.Value, TypeSymbol.String.Identity, values)
+					&& ValueHasType(scalarWidth.Offset, TypeSymbol.Int.Identity, values);
 			case MirIntegerConvert conversion:
 				return conversion.SourceType.Equals(ValueType(conversion.Operand, values))
 					&& ScalarPrimitiveFacts.IsInteger(conversion.SourceType)
@@ -1197,6 +1183,14 @@ internal static class MirStructuralVerifier
 	private static TypeIdentity? ValueType(MirValueId id, Dictionary<MirValueId, MirValueInstruction> values)
 	{
 		return values.TryGetValue(id, out var value) ? value.Type : null;
+	}
+
+	/// <summary>
+	/// Checks whether the value table contains the identity with the expected declared type.
+	/// </summary>
+	private static bool ValueHasType(MirValueId id, TypeIdentity type, Dictionary<MirValueId, MirValueInstruction> values)
+	{
+		return values.TryGetValue(id, out var value) && value.Type.Equals(type);
 	}
 
 	/// <summary>

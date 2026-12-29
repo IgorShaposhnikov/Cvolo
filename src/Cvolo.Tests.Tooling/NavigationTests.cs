@@ -145,7 +145,7 @@ public sealed class NavigationTests
 		{
 			var symbols = x.Document.GetDocumentSymbols();
 			Assert.Equal(3, symbols.Count);
-			var node = Assert.Single(symbols.Where(z => z.Name == "Node" && z.Kind == ToolingSymbolKind.Struct));
+			var node = Assert.Single(symbols, z => z.Name == "Node" && z.Kind == ToolingSymbolKind.Struct);
 			Assert.Contains(node.Children, c => c.Name == "value");
 			Assert.DoesNotContain(symbols.SelectMany(Flatten), z => z.Name == "local");
 		}
@@ -199,7 +199,7 @@ public sealed class NavigationTests
 		using (x.Fixture)
 		{
 			var symbols = x.Document.GetDocumentSymbols();
-			var op = Assert.Single(symbols.Where(z => z.Name == "BinaryOp" && z.Kind == ToolingSymbolKind.Delegate));
+			var op = Assert.Single(symbols, z => z.Name == "BinaryOp" && z.Kind == ToolingSymbolKind.Delegate);
 			Assert.Equal("delegate int BinaryOp(int a, int b)", op.Detail);
 			Assert.Empty(op.Children);
 		}

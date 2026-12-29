@@ -90,13 +90,16 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		candidates.Add(symbol);
 		context.SymbolUnits[overloadedName] = context.CurrentUnit!;
 
+		var generatedBody = declaration.Body is { } declarationBody
+			? new GenericSyntaxCloner().RewriteBlock(declarationBody)
+			: null;
 		var generated = new FunctionDeclarationSyntax(
 			declaration.Span,
 			declaration.ReturnType,
 			overloadedName,
 			[],
 			declaration.Parameters,
-			new GenericSyntaxCloner().RewriteBlock(declaration.Body),
+			generatedBody,
 			declaration.Attributes,
 			declaration.Modifier,
 			visibility: declaration.Visibility);

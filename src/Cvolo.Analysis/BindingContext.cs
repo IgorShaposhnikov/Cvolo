@@ -4525,7 +4525,7 @@ public sealed partial class BindingContext
 					RegisterDestructor(instantiatedType, newSymbol);
 				}
 
-				var instBody = CloneBlock(method.Body);
+				var instBody = method.Body is { } methodBody ? CloneBlock(methodBody) : null;
 				var instDecl = new FunctionDeclarationSyntax(
 					method.Span,
 					returnType.Name,

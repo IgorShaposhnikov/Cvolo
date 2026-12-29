@@ -23,7 +23,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("verified-whole-live-replacement", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var admitted = module.Plan.Bodies.Where(body => !body.WholeLiveReplacements.IsEmpty).ToArray();
 		Assert.Equal(transactions * 4, admitted.Sum(body => body.WholeLiveReplacements.Count));
 		foreach (var body in admitted)
@@ -39,7 +39,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 			}
 		}
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		var legacy = Emit(fixture, false);
 		var directory = Directory.CreateTempSubdirectory("cvolo-mir-whole-live-");
@@ -129,16 +129,15 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("verified-reference-descriptor", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ReadonlyAggregateBackingTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 
 		var returned = Assert.Single(module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
-			.Select(block => block.Terminator).OfType<MirReturn>()
-			.Where(ret => !ret.TransferredBackings.IsEmpty));
+			.Select(block => block.Terminator).OfType<MirReturn>(), ret => !ret.TransferredBackings.IsEmpty);
 		Assert.True(returned.HasExactBackingSelection);
 		Assert.Equal(2, returned.TransferredBackings.Length);
 		Assert.Equal(2, returned.TransferredBackings.Distinct().Count());
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_release_backing", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
@@ -232,7 +231,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("verified-publication-defaults", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
 			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
 
@@ -244,7 +243,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		Assert.Equal("1", Assert.IsType<Cvolo.Analysis.Symbols.BoundDefaultArgument>(second).Value);
 		Assert.False(module.TryGetPublicationDefaultArgument(declaration, 3, out _));
 
-		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name.EndsWith("Pair", StringComparison.Ordinal));
 		Assert.True(module.TryGetPublicationDefaultability(structure, out var fact));
 		Assert.Equal(Cvolo.Analysis.Passes.Validation.DefaultabilityState.Eligible, fact.State);
 		Assert.Null(fact.Reason);
@@ -290,7 +289,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("verified-physical-product", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
 
 		Assert.Same(executable.PhysicalContracts, module.PhysicalContracts);
@@ -301,7 +300,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		Assert.True(module.PhysicalContracts.TryGetStructFields(structure, out var fields));
 		Assert.Equal(structure.StorageFields.Count, fields.Length);
 
-		var ir = generator.Emit(module, file);
+		var ir = generator.Emit(module, file, cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains("mir_prologue", ir);
 	}
 
@@ -310,7 +309,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("real-heap-runtime-requirements", new TargetLayout());
 		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
-		var module = executable.GetVerifiedModule();
+		var module = executable.GetVerifiedModule(cancellationToken: TestContext.Current.CancellationToken);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == Cvolo.Analysis.Link.RuntimeHookFamily.DefaultAllocator
 			&& requirement.RequiredSymbolIdentity == Cvolo.Analysis.Link.RuntimeRequirementCollector.AllocatorAdapterSymbol);
 		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == Cvolo.Analysis.Link.RuntimeHookFamily.DefaultDeallocator

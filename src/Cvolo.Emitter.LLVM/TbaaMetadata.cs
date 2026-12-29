@@ -15,18 +15,10 @@ namespace Cvolo.Emitter.LLVM;
 /// {struct node, leaf node, i64 byte offset}. Reference-layer fields
 /// (ref/refvar/pointer) are never annotated.
 /// </summary>
-internal sealed class TbaaMetadata
+/// <param name="context">LLVM context owning all metadata nodes.</param>
+/// <param name="layout">Aggregate layout resolving field types and offsets.</param>
+internal sealed class TbaaMetadata(LLVMContextRef context, AggregateLayout layout)
 {
-	/// <summary>
-	/// LLVM context owning all generated TBAA metadata.
-	/// </summary>
-	private readonly LLVMContextRef _context;
-
-	/// <summary>
-	/// Aggregate layout used to resolve physical fields and offsets.
-	/// </summary>
-	private readonly AggregateLayout _layout;
-
 	// A display name is not a semantic type identity. Physical slots are stable within
 	// this module's already verified target layout.
 	/// <summary>
@@ -55,17 +47,6 @@ internal sealed class TbaaMetadata
 	private uint? _tbaaKindId;
 
 	/// <summary>
-	/// Creates TBAA metadata builder for one LLVM context and aggregate layout.
-	/// </summary>
-	/// <param name="context">LLVM context owning all metadata nodes.</param>
-	/// <param name="layout">Aggregate layout resolving field types and offsets.</param>
-	public TbaaMetadata(LLVMContextRef context, AggregateLayout layout)
-	{
-		_context = context;
-		_layout = layout;
-	}
-
-	/// <summary>
 	/// Gets the LLVM metadata kind identifier for TBAA.
 	/// </summary>
 	public uint TbaaKindId
@@ -89,7 +70,7 @@ internal sealed class TbaaMetadata
 	{
 		// fieldIndex is the authoritative physical slot; semantic identity is resolved
 		// through the same plan that ordered the LLVM struct body.
-		var fieldType = _layout.GetFieldAtPhysicalIndex(structType, fieldIndex).Type;
+		var fieldType = layout.GetFieldAtPhysicalIndex(structType, fieldIndex).Type;
 		if (!IsScalar(fieldType))
 		{
 			return null;
@@ -128,7 +109,7 @@ internal sealed class TbaaMetadata
 	/// </returns>
 	private ulong FieldOffset(StructTypeSymbol structType, int fieldIndex)
 	{
-		return checked((ulong)_layout.GetFieldOffset(structType, fieldIndex));
+		return checked((ulong)layout.GetFieldOffset(structType, fieldIndex));
 	}
 
 	/// <summary>
@@ -140,11 +121,11 @@ internal sealed class TbaaMetadata
 	/// </returns>
 	private LLVMValueRef CreateOffsetTag(ulong offset)
 	{
-		var offsetConst = LLVMValueRef.CreateConstInt(_context.Int64Type, offset, false);
+		var offsetConst = LLVMValueRef.CreateConstInt(context.Int64Type, offset, false);
 		LLVMValueRef offsetTag;
 		unsafe
 		{
-			offsetTag = LLVMSharp.Interop.LLVM.MetadataAsValue(_context, LLVMSharp.Interop.LLVM.ValueAsMetadata(offsetConst));
+			offsetTag = LLVMSharp.Interop.LLVM.MetadataAsValue(context, LLVMSharp.Interop.LLVM.ValueAsMetadata(offsetConst));
 		}
 
 		return offsetTag;
@@ -169,7 +150,7 @@ internal sealed class TbaaMetadata
 
 		for (int physicalIndex = 0; physicalIndex < structType.Fields.Count; physicalIndex++)
 		{
-			var fieldType = _layout.GetFieldAtPhysicalIndex(structType, physicalIndex).Type;
+			var fieldType = layout.GetFieldAtPhysicalIndex(structType, physicalIndex).Type;
 			if (!IsScalar(fieldType))
 			{
 				continue;
@@ -288,7 +269,7 @@ internal sealed class TbaaMetadata
 				handles[index] = (LLVMOpaqueValue*)operands[index];
 			}
 
-			return LLVMSharp.Interop.LLVM.MDNodeInContext(_context, handles, (uint)operands.Length);
+			return LLVMSharp.Interop.LLVM.MDNodeInContext(context, handles, (uint)operands.Length);
 		}
 	}
 
@@ -307,7 +288,7 @@ internal sealed class TbaaMetadata
 			var bytes = System.Text.Encoding.UTF8.GetBytes(name);
 			fixed (byte* namePtr = bytes)
 			{
-				return LLVMSharp.Interop.LLVM.GetMDKindIDInContext(_context, (sbyte*)namePtr, (uint)bytes.Length);
+				return LLVMSharp.Interop.LLVM.GetMDKindIDInContext(context, (sbyte*)namePtr, (uint)bytes.Length);
 			}
 		}
 	}
@@ -326,7 +307,7 @@ internal sealed class TbaaMetadata
 			var bytes = System.Text.Encoding.UTF8.GetBytes(value);
 			fixed (byte* valuePtr = bytes)
 			{
-				return LLVMSharp.Interop.LLVM.MDStringInContext(_context, (sbyte*)valuePtr, (uint)bytes.Length);
+				return LLVMSharp.Interop.LLVM.MDStringInContext(context, (sbyte*)valuePtr, (uint)bytes.Length);
 			}
 		}
 	}

@@ -16,7 +16,7 @@ public sealed class CoalesceExpressionOptionInteropTests : CoalesceExpressionTes
 		AssertRunsAndPrints("NpoReferencePayload", "guarded=7", optimization);
 
 		var (_, stdout) = ExecuteBinary("NpoReferencePayload", $"{Category}/NpoReferencePayload");
-		Assert.Single(SplitLines(stdout).Where(l => l == "SIDE-EFFECT"));
+		Assert.Single(SplitLines(stdout), l => l == "SIDE-EFFECT");
 	}
 
 

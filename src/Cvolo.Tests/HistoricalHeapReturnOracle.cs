@@ -119,7 +119,7 @@ internal static class HistoricalHeapReturnOracle
 		// Reject reused names rather than conflate lexical owners.
 		var names = new HashSet<string>(parameters, StringComparer.Ordinal);
 		var hasAllocation = false;
-		if (!BindBlock(function.Body) || !hasAllocation || returns.Count == 0)
+		if (function.Body is not { } body || !BindBlock(body) || !hasAllocation || returns.Count == 0)
 			return null;
 
 		// A completely independent result also has an exact empty transfer.

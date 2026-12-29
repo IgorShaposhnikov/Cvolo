@@ -14,7 +14,7 @@ public sealed class OptionalChainingArgumentsAndProjectionTests : OptionalChaini
 		var (_, stdout) = RunAndCapture("NoneSkipsArguments", optimization);
 		var lines = SplitLines(stdout);
 		Assert.Equal(new[] { "ARG-EVALUATED", "some=6", "none=None" }, lines);
-		Assert.Single(lines.Where(l => l == "ARG-EVALUATED"));
+		Assert.Single(lines, l => l == "ARG-EVALUATED");
 	}
 
 

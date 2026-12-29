@@ -69,7 +69,7 @@ public sealed class AllocationTraceTests : CompilerTestBase
 		AssertCompilationSucceeded(destructorExit, destructorOut, destructorErr, "Memory/BoundHeapDestructor.cvl");
 		var destructorIr = File.ReadAllText(GetCompilationArtifactPath("Memory/BoundHeapDestructor.cvl", "obj", "Debug", "BoundHeapDestructor.ll"));
 		Assert.Contains("cvolo_rt_dealloc_v1", destructorIr, StringComparison.Ordinal);
-		Assert.Equal(1, Regex.Matches(destructorIr, @"call\s+void @cvolo_rt_dealloc_v1\(").Count);
+		Assert.Single(Regex.Matches(destructorIr, @"call\s+void @cvolo_rt_dealloc_v1\("));
 	}
 
 	private void AssertPhysicalTrace(string file, string name, string expected)
