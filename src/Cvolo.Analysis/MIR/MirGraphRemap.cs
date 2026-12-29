@@ -33,6 +33,7 @@ internal static class MirGraphRemap
 	/// </summary>
 	internal static MirBody RemapRevision(MirBody body)
 	{
+		MirGraphRemapAot.EnsureInstantiations();
 		var revision = new MirGraphRevision();
 		var map = new Dictionary<object, object>(ReferenceEqualityComparer.Instance) { [body.Revision] = revision };
 		var remapped = RuntimeHelpers.GetUninitializedObject(typeof(MirBody));
@@ -125,9 +126,10 @@ internal static class MirGraphRemap
 				array.SetValue(Rewrite(elements[index], revision, map), index);
 			}
 
-			var create = typeof(ImmutableArray).GetMethods(BindingFlags.Public | BindingFlags.Static)
-				.First(IsCreateRangeOverEnumerable)
-				.MakeGenericMethod(elementType);
+			var createMethod = typeof(ImmutableArray).GetMethods(BindingFlags.Public | BindingFlags.Static)
+				.FirstOrDefault(IsCreateRangeOverEnumerable)
+				?? throw new InvalidOperationException("ImmutableArray.CreateRange method metadata is unavailable.");
+			var create = createMethod.MakeGenericMethod(elementType);
 
 			return create.Invoke(null, [array]);
 		}
@@ -147,8 +149,12 @@ internal static class MirGraphRemap
 			{
 				var entry = entries[index]!;
 				var entryType = entry.GetType();
-				var key = entryType.GetProperty("Key")!.GetValue(entry);
-				var entryValue = entryType.GetProperty("Value")!.GetValue(entry);
+				var keyProperty = entryType.GetProperty("Key")
+					?? throw new InvalidOperationException("KeyValuePair.Key metadata is unavailable.");
+				var valueProperty = entryType.GetProperty("Value")
+					?? throw new InvalidOperationException("KeyValuePair.Value metadata is unavailable.");
+				var key = keyProperty.GetValue(entry);
+				var entryValue = valueProperty.GetValue(entry);
 				var rewrittenEntry = Activator.CreateInstance(
 					keyValuePairType,
 					Rewrite(key, revision, map),
@@ -156,9 +162,10 @@ internal static class MirGraphRemap
 				array.SetValue(rewrittenEntry, index);
 			}
 
-			var create = typeof(ImmutableDictionary).GetMethods(BindingFlags.Public | BindingFlags.Static)
-				.First(IsImmutableDictionaryCreateRange)
-				.MakeGenericMethod(keyType, valueType);
+			var createMethod = typeof(ImmutableDictionary).GetMethods(BindingFlags.Public | BindingFlags.Static)
+				.FirstOrDefault(IsImmutableDictionaryCreateRange)
+				?? throw new InvalidOperationException("ImmutableDictionary.CreateRange method metadata is unavailable.");
+			var create = createMethod.MakeGenericMethod(keyType, valueType);
 
 			return create.Invoke(null, [array]);
 		}

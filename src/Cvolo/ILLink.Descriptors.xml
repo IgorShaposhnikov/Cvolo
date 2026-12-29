@@ -1,0 +1,13 @@
+<linker>
+  <assembly fullname="Cvolo.Analysis">
+    <type fullname="Cvolo.Analysis.MIR.*" preserve="all" />
+  </assembly>
+  <assembly fullname="System.Collections.Immutable">
+    <type fullname="System.Collections.Immutable.ImmutableArray" preserve="all" />
+    <type fullname="System.Collections.Immutable.ImmutableDictionary" preserve="all" />
+  </assembly>
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="System.Collections.Generic.KeyValuePair`2" preserve="all" />
+    <type fullname="System.Nullable`1" preserve="all" />
+  </assembly>
+</linker>
