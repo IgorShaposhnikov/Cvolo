@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches-ignore: ["backup/**"]
+    tags:
+      - 'v*'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -19,19 +21,79 @@ on:
         default: full
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Plan build
+    runs-on: ubuntu-24.04
+    outputs:
+      configuration: ${{ steps.plan.outputs.configuration }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      test-matrix: ${{ steps.plan.outputs.test-matrix }}
+      test-mode: ${{ steps.plan.outputs.test-mode }}
+      run-tests: ${{ steps.plan.outputs.run-tests }}
+    steps:
+      - name: Resolve configuration and test matrix
+        id: plan
+        shell: pwsh
+        env:
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_MASTER: ${{ github.ref == 'refs/heads/master' }}
+          BUILD_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.build_only }}
+          TEST_MODE: ${{ inputs.test_mode || 'full' }}
+        run: |
+          $isTag = $env:IS_RELEASE_TAG -eq 'true'
+          $isMaster = $env:IS_MASTER -eq 'true'
+          $configuration = if ($isTag -or $isMaster) { 'Release' } else { 'Debug' }
+          $artifact = $configuration.ToLowerInvariant()
+          $runTests = $env:BUILD_ONLY -ne 'true'
+          $testMode = $env:TEST_MODE
+          $jobs = @(
+            1..13 | ForEach-Object {
+              @{ shard = $_; configuration = $configuration; artifact = $artifact; name = "Compiler tests ($_/13, $configuration)" }
+            }
+          )
+          $suites = if ($testMode -eq 'architecture') { @('Packaging') } else { @('Base', 'Observability', 'Std', 'Packaging', 'Packages') }
+          $jobs += @(
+            $suites | ForEach-Object {
+              @{ suite = $_; configuration = $configuration; artifact = $artifact; name = "$_ tests ($configuration)" }
+            }
+          )
+          $matrix = @{ include = $jobs } | ConvertTo-Json -Depth 4 -Compress
+          "configuration=$configuration" >> $env:GITHUB_OUTPUT
+          "artifact=$artifact" >> $env:GITHUB_OUTPUT
+          "test-mode=$testMode" >> $env:GITHUB_OUTPUT
+          "run-tests=$($runTests.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "test-matrix=$matrix" >> $env:GITHUB_OUTPUT
+
+  validate:
+    name: Validate release identity
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      compatibilityLine: ${{ steps.version.outputs.compatibilityLine }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: version
+        name: Validate tag against canonical project version
+        shell: pwsh
+        run: ./build/release/validate-release-version.ps1 -Tag '${{ github.ref_name }}'
+
   solution-build:
     name: Solution build
+    needs: plan
     runs-on: windows-latest
     outputs:
       sdk-version: ${{ steps.sdk.outputs.version }}
-      test-matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,83 +122,31 @@ jobs:
       - name: Restore solution
         run: dotnet restore src/Cvolo.slnx --nologo
 
-      - name: Build solution (Release)
-        run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
-
-      - name: Build solution (Debug)
-        run: dotnet build src/Cvolo.slnx -c Debug --no-restore --nologo
-
-      - name: Plan test matrix
-        id: matrix
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-        shell: pwsh
-        env:
-          TEST_MODE: ${{ inputs.test_mode || 'full' }}
-        run: |
-          $configurations = @("Release", "Debug")
-          $jobs = @(
-            foreach ($config in $configurations) {
-              1..13 | ForEach-Object {
-                @{ shard = $_; configuration = $config; artifact = $config.ToLowerInvariant(); name = "Compiler tests ($_/13, $config)" }
-              }
-            }
-          )
-          $suites = if ($env:TEST_MODE -eq "architecture") { @("Packaging") } else { @("Base", "Observability", "Std", "Packaging", "Packages") }
-          $jobs += @(
-            foreach ($config in $configurations) {
-              $suites | ForEach-Object {
-                @{ suite = $_; configuration = $config; artifact = $config.ToLowerInvariant(); name = "$_ tests ($config)" }
-              }
-            }
-          )
-          $matrix = @{ include = $jobs } | ConvertTo-Json -Depth 4 -Compress
-          "value=$matrix" >> $env:GITHUB_OUTPUT
+      - name: Build solution (${{ needs.plan.outputs.configuration }})
+        run: dotnet build src/Cvolo.slnx -c ${{ needs.plan.outputs.configuration }} --no-restore --nologo
 
       # Preserve every output path but upload identical file contents once.
-      - name: Pack Release build
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-release" "${{ github.sha }}" Release
-
-      - name: Pack Debug build
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-debug" "${{ github.sha }}" Debug
+      - name: Pack ${{ needs.plan.outputs.configuration }} build
+        if: ${{ needs.plan.outputs.run-tests == 'true' }}
+        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-${{ needs.plan.outputs.artifact }}" "${{ github.sha }}" "${{ needs.plan.outputs.configuration }}"
 
       # Share only the current run's outputs, never cached binaries from another commit.
-      - name: Upload Release build
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+      - name: Upload ${{ needs.plan.outputs.configuration }} build
+        if: ${{ needs.plan.outputs.run-tests == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: solution-release-${{ github.sha }}
-          path: ${{ runner.temp }}/cvolo-release
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
-
-      - name: Upload Debug build
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: solution-debug-${{ github.sha }}
-          path: ${{ runner.temp }}/cvolo-debug
+          name: solution-${{ needs.plan.outputs.artifact }}-${{ github.sha }}
+          path: ${{ runner.temp }}/cvolo-${{ needs.plan.outputs.artifact }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
           overwrite: true
 
   build-and-verify-tooling:
-    name: Tooling boundary checks (${{ matrix.configuration }})
-    needs: solution-build
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.build_only && inputs.test_mode != 'architecture') }}
+    name: Tooling boundary checks (${{ needs.plan.outputs.configuration }})
+    needs: [plan, solution-build]
+    if: ${{ needs.plan.outputs.run-tests == 'true' && needs.plan.outputs.test-mode != 'architecture' }}
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - configuration: Release
-            artifact: release
-          - configuration: Debug
-            artifact: debug
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -154,24 +164,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-nuget-
 
-      - name: Download ${{ matrix.configuration }} build
+      - name: Download ${{ needs.plan.outputs.configuration }} build
         uses: actions/download-artifact@v4
         with:
-          name: solution-${{ matrix.artifact }}-${{ github.sha }}
+          name: solution-${{ needs.plan.outputs.artifact }}-${{ github.sha }}
           path: ${{ runner.temp }}/cvolo-build
 
-      - name: Restore ${{ matrix.configuration }} outputs
-        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" ${{ matrix.configuration }}
+      - name: Restore ${{ needs.plan.outputs.configuration }} outputs
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" "${{ needs.plan.outputs.configuration }}"
 
       # Recreate runner-local NuGet/MSBuild restore metadata, not build outputs.
       - name: Restore tooling boundary projects
         run: dotnet restore src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj --nologo
 
       - name: Run tooling tests (boundary, artifact, consumer)
-        run: dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=tooling.trx" --results-directory "${{ github.workspace }}/TestResults/tooling/${{ matrix.configuration }}" -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c ${{ needs.plan.outputs.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=tooling.trx" --results-directory "${{ github.workspace }}/TestResults/tooling/${{ needs.plan.outputs.configuration }}" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Upload tooling artifact bundle
-        if: matrix.configuration == 'Release'
+        if: needs.plan.outputs.configuration == 'Release'
         uses: actions/upload-artifact@v4
         with:
           name: tooling-artifact
@@ -182,7 +192,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tooling-test-results-${{ matrix.artifact }}
+          name: tooling-test-results-${{ needs.plan.outputs.artifact }}
           path: |
             TestResults/tooling/**
             **/*.trx
@@ -190,12 +200,12 @@ jobs:
 
   compiler-and-package-tests:
     name: ${{ matrix.name }}
-    needs: solution-build
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+    needs: [plan, solution-build]
+    if: ${{ needs.plan.outputs.run-tests == 'true' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.solution-build.outputs.test-matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.test-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -220,7 +230,7 @@ jobs:
           path: ${{ runner.temp }}/cvolo-build
 
       - name: Restore ${{ matrix.configuration }} outputs
-        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" ${{ matrix.configuration }}
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" "${{ matrix.configuration }}"
 
       - name: Ensure clang toolkit on PATH
         shell: pwsh
@@ -251,7 +261,7 @@ jobs:
         shell: pwsh
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
-          TEST_MODE: ${{ inputs.test_mode || 'full' }}
+          TEST_MODE: ${{ needs.plan.outputs.test-mode }}
           CVOLO_TEST_TIMINGS_DIRECTORY: ${{ github.workspace }}/TestResults/compiler/${{ matrix.artifact }}/timings
         run: |
           $filter = & .github/scripts/Get-CompilerShardFilter.ps1 -Shard ([int]$env:COMPILER_SHARD) -Mode $env:TEST_MODE
@@ -334,3 +344,211 @@ jobs:
             TestResults/**
             **/*.trx
           if-no-files-found: ignore
+
+  publish:
+    name: Publish + package + smoke ${{ matrix.rid }}
+    needs: [validate, solution-build, build-and-verify-tooling, compiler-and-package-tests]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate.result == 'success' && needs.solution-build.result == 'success' && needs.build-and-verify-tooling.result == 'success' && needs['compiler-and-package-tests'].result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+          - rid: linux-x64
+            runner: ubuntu-24.04
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
+          - rid: osx-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      # These are publish-time NativeAOT build prerequisites and the runtime clang/LLVM
+      # toolchain used by the release smoke compilation. clang is an external prerequisite
+      # (see README.md and docs/COMPILATION.md); the compiler archive does not bundle it.
+      - name: Install NativeAOT build prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm zlib1g-dev
+      - name: Verify NativeAOT build prerequisites (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          xcode-select -p
+          clang --version
+      - name: Ensure NativeAOT build prerequisites (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+            Write-Output $llvm | Out-File -Append $env:GITHUB_PATH
+          }
+          clang --version
+
+      - name: Clean release workspace
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force artifacts/release-staging -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force artifacts/release-assets -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force artifacts/release-smoke -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path 'artifacts/release-staging/${{ matrix.rid }}' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'artifacts/release-assets' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'artifacts/release-smoke/${{ matrix.rid }}' | Out-Null
+
+      - name: Publish production compiler
+        shell: pwsh
+        run: |
+          dotnet publish src/Cvolo/Cvolo.csproj `
+            -c Release `
+            -f net11.0 `
+            -r '${{ matrix.rid }}' `
+            --self-contained true `
+            --nologo `
+            -p:PublishAot=true `
+            -p:PublishSingleFile=true `
+            -o 'artifacts/release-staging/${{ matrix.rid }}'
+
+      - name: Create manifest and final archive
+        shell: pwsh
+        run: |
+          ./build/release/pack-compiler-release.ps1 `
+            -StageDir 'artifacts/release-staging/${{ matrix.rid }}' `
+            -OutDir 'artifacts/release-assets' `
+            -Version '${{ needs.validate.outputs.version }}' `
+            -Rid '${{ matrix.rid }}' `
+            -SourceRevision '${{ github.sha }}' `
+            -CompilerCompatibilityLine '${{ needs.validate.outputs.compatibilityLine }}' `
+            -TargetFramework 'net11.0'
+
+      - name: Extract exact final archive into clean smoke directory
+        shell: pwsh
+        run: |
+          $version = '${{ needs.validate.outputs.version }}'
+          $rid = '${{ matrix.rid }}'
+          $destination = "artifacts/release-smoke/$rid"
+          if ($rid -eq 'win-x64') {
+            $archive = "artifacts/release-assets/cvolo-compiler-$version-$rid.zip"
+            Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          }
+          else {
+            $archive = "artifacts/release-assets/cvolo-compiler-$version-$rid.tar.gz"
+            tar -xzf $archive -C $destination
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract $archive" }
+          }
+
+      - name: Smoke exact extracted release payload
+        shell: pwsh
+        run: |
+          ./build/release/smoke-compiler.ps1 `
+            -PayloadDir 'artifacts/release-smoke/${{ matrix.rid }}' `
+            -ExpectedVersion '${{ needs.validate.outputs.version }}' `
+            -Rid '${{ matrix.rid }}'
+
+      - name: Upload RID release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.rid }}
+          path: artifacts/release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs: [validate, publish]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts/release
+          merge-multiple: true
+
+      - name: Validate complete asset set and generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $version = '${{ needs.validate.outputs.version }}'
+          $revision = '${{ github.sha }}'
+          $rids = @('win-x64','linux-x64','linux-arm64','osx-arm64')
+          $archives = @()
+
+          foreach ($rid in $rids) {
+            $archiveName = if ($rid -eq 'win-x64') { "cvolo-compiler-$version-$rid.zip" } else { "cvolo-compiler-$version-$rid.tar.gz" }
+            $archivePath = Join-Path artifacts/release $archiveName
+            $manifestPath = Join-Path artifacts/release "cvolo-compiler-$version-$rid.manifest.json"
+
+            if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Missing $archiveName" }
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Missing manifest for $rid" }
+
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+            if ($manifest.schemaVersion -ne 1) { throw "Unexpected manifest schema for $rid" }
+            if ($manifest.compilerVersion -cne $version) { throw "Manifest compilerVersion mismatch for $rid" }
+            if ($manifest.sourceRevision -cne $revision) { throw "Manifest sourceRevision mismatch for $rid" }
+            if ($manifest.targetFramework -cne 'net11.0') { throw "Manifest targetFramework mismatch for $rid" }
+            if ($manifest.rid -cne $rid) { throw "Manifest RID mismatch for $rid" }
+            if ($manifest.publishMode -cne 'native-aot-single-file') { throw "Manifest publishMode mismatch for $rid" }
+            if ($manifest.compilerCompatibilityLine -cne '${{ needs.validate.outputs.compatibilityLine }}') { throw "Manifest compilerCompatibilityLine mismatch for $rid" }
+            $expectedEntrypoint = if ($rid -eq 'win-x64') { 'Cvolo.exe' } else { 'Cvolo' }
+            if ($manifest.entrypoint -cne $expectedEntrypoint) { throw "Manifest entrypoint mismatch for ${rid}: expected '$expectedEntrypoint', got '$($manifest.entrypoint)'" }
+            if ($null -eq $manifest.files -or @($manifest.files).Count -eq 0) { throw "Manifest files list is empty for $rid" }
+
+            $archives += Get-Item -LiteralPath $archivePath
+          }
+
+          $lines = foreach ($archive in ($archives | Sort-Object Name)) {
+            $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($archive.Name)"
+          }
+          [IO.File]::WriteAllLines(
+            (Join-Path (Resolve-Path artifacts/release).Path 'SHA256SUMS'),
+            $lines,
+            [Text.UTF8Encoding]::new($false))
+
+      - name: Create release as draft, upload complete set, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = '${{ needs.validate.outputs.version }}'
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            throw "GitHub Release '$tag' already exists; refusing to overwrite it."
+          }
+
+          $created = $false
+          try {
+            gh release create $tag --verify-tag --draft --title "Cvolo compiler $version" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create draft release.' }
+            $created = $true
+
+            $assets = Get-ChildItem -LiteralPath artifacts/release -File | Sort-Object Name | ForEach-Object FullName
+            gh release upload $tag @assets
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload complete release asset set.' }
+
+            if ('${{ needs.validate.outputs.prerelease }}' -eq 'true') {
+              gh release edit $tag --draft=false --prerelease
+            }
+            else {
+              gh release edit $tag --draft=false
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to publish GitHub Release.' }
+            $created = $false
+          }
+          finally {
+            if ($created) {
+              gh release delete $tag --yes 2>$null
+            }
+          }
