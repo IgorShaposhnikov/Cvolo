@@ -2,8 +2,9 @@ namespace Cvolo.Tests.MIR;
 
 /// <summary>
 /// Static CI guard for the seven real test projects. It verifies the checked-in
-/// workflow executes both configurations with TRX output and does not mask
-/// environment-only failures.
+/// workflow selects Release for master and release tags, Debug for other
+/// branches and pull requests, runs the selected configuration with TRX output,
+/// and does not mask environment-only failures.
 /// </summary>
 public sealed class MirCiEvidenceTests
 {
@@ -12,23 +13,23 @@ public sealed class MirCiEvidenceTests
 	{
 		var workflow = ReadText(".github/workflows/ci.yml");
 		Assert.Contains("src/Cvolo.Tests/Cvolo.Tests.csproj", workflow, StringComparison.Ordinal);
-		foreach (var suite in new[] { "Base", "Observability", "Std", "Packaging", "Packages" })
-		{
-			Assert.Contains($"\"{suite}\"", workflow, StringComparison.Ordinal);
-		}
-
+		Assert.Contains("@('Base', 'Observability', 'Std', 'Packaging', 'Packages')", workflow, StringComparison.Ordinal);
 		Assert.Contains("src/Cvolo.Tests.$suite/Cvolo.Tests.$suite.csproj", workflow, StringComparison.Ordinal);
-		Assert.Contains("$configurations = @(\"Release\", \"Debug\")", workflow, StringComparison.Ordinal);
+		Assert.Contains("IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}", workflow, StringComparison.Ordinal);
+		Assert.Contains("IS_MASTER: ${{ github.ref == 'refs/heads/master' }}", workflow, StringComparison.Ordinal);
+		Assert.Contains("$configuration = if ($isTag -or $isMaster) { 'Release' } else { 'Debug' }", workflow, StringComparison.Ordinal);
 		Assert.Contains("Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj", workflow, StringComparison.Ordinal);
 		Assert.Contains("build-and-verify-tooling", workflow, StringComparison.Ordinal);
 	}
 
 	[Fact]
-	public void EachTestProjectUploadsTrxForBothConfigurations()
+	public void EachTestProjectUploadsTrxForSelectedConfiguration()
 	{
 		var workflow = ReadText(".github/workflows/ci.yml");
-		Assert.Contains("solution-release-", workflow, StringComparison.Ordinal);
-		Assert.Contains("solution-debug-", workflow, StringComparison.Ordinal);
+		Assert.Contains("name: solution-${{ needs.plan.outputs.artifact }}-${{ github.sha }}", workflow, StringComparison.Ordinal);
+		Assert.Contains("name: solution-${{ matrix.artifact }}-${{ github.sha }}", workflow, StringComparison.Ordinal);
+		Assert.DoesNotContain("name: solution-release-", workflow, StringComparison.Ordinal);
+		Assert.DoesNotContain("name: solution-debug-", workflow, StringComparison.Ordinal);
 		Assert.Contains("--logger \"trx;LogFileName=tooling.trx\"", workflow, StringComparison.Ordinal);
 		Assert.Contains("--logger \"trx;LogFileName=compiler.trx\"", workflow, StringComparison.Ordinal);
 		Assert.Contains("--logger \"trx;LogFileName=std.trx\"", workflow, StringComparison.Ordinal);
