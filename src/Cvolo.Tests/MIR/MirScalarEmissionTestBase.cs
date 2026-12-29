@@ -95,7 +95,7 @@ public abstract class MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 

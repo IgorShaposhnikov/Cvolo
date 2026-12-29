@@ -334,7 +334,7 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 

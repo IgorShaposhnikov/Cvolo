@@ -7,6 +7,7 @@ using Cvolo.Core.Diagnostics;
 using Cvolo.Drivers;
 using Cvolo.Packaging;
 using Cvolo.Syntax.Antlr;
+using TestFileSystem = Cvolo.Tests.Shared.TestFileSystem;
 
 namespace Cvolo.Tests.Queries;
 
@@ -180,7 +181,7 @@ int main() {
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 

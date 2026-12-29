@@ -7,6 +7,7 @@ using Cvolo.Drivers;
 using Cvolo.Packaging;
 using Cvolo.Tests.Core;
 using TestCases = Cvolo.Tests.Shared.TestCases;
+using TestFileSystem = Cvolo.Tests.Shared.TestFileSystem;
 
 namespace Cvolo.Tests.MIR;
 
@@ -247,7 +248,7 @@ public sealed class MirAllocationPanicTextTests : CompilerTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 

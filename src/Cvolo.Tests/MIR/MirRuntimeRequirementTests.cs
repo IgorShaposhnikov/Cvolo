@@ -373,7 +373,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -571,7 +571,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -708,7 +708,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -739,7 +739,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -1000,7 +1000,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 
 		static int CountDefinitions(string text, string symbol)
@@ -1049,7 +1049,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -1111,7 +1111,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
@@ -1313,7 +1313,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		}
 		finally
 		{
-			directory.Delete(recursive: true);
+			TestFileSystem.DeleteDirectory(directory.FullName);
 		}
 	}
 
