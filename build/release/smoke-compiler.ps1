@@ -63,7 +63,8 @@ try {
         throw "Packaged compiler smoke compilation failed with exit code $buildExitCode."
     }
 
-    $clangMarker = @($buildOutput -split "`r?`n" | Where-Object { $_.Trim() -match '^Linking using: (bundled-clang|clang)\.\.\.$' }).Count -gt 0
+    $plainBuildOutput = $buildOutput -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', ''
+$clangMarker = @($plainBuildOutput -split "`r?`n" | Where-Object { $_.Trim() -match '^Linking using: (bundled-clang|clang)\.\.\.$' }).Count -gt 0
     if (-not $clangMarker) {
         throw "Smoke compile did not select a clang linker. Expected a 'Linking using: clang...' or 'Linking using: bundled-clang...' verbose marker."
     }

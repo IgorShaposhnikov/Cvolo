@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Link;
@@ -309,7 +310,16 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_irVerifier?.VerifyModule(_codegen.Module, noOptimizedModule);
 		noOptimizedModule.Dispose();
 
-		return _codegen.Module.PrintToString();
+		return NormalizePrintedIr(_codegen.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Removes LLVM 21-only parameter attributes that older external clang linkers
+	/// cannot parse when they read the emitted textual IR.
+	/// </summary>
+	private static string NormalizePrintedIr(string ir)
+	{
+		return Regex.Replace(ir, @"\s+initializes\(\([^)]*\)(?:,\s*\([^)]*\))*\)", string.Empty);
 	}
 
 	/// <summary>
