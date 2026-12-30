@@ -156,7 +156,29 @@ The standard-library boundary is explicit: `libraries/Base` is always available 
 
 ### Prerequisites
 * [.NET 11 SDK](https://dotnet.microsoft.com/download)
-* LLVM / Clang (installed on your system and accessible in `PATH`; required for linking and native output)
+* LLVM / Clang 20 or newer (Cvolo emits LLVM 20.1.2 IR; required for linking and native output)
+
+### Installing LLVM / Clang 20 on Linux
+
+Cvolo emits LLVM 20.1.2 IR and invokes an external `clang` executable to compile and link native output. Debian/Ubuntu's default clang may be older (for example clang 19) and fail on LLVM 20 IR with `error: expected icmp predicate`. Install LLVM/Clang 20 or newer and confirm `clang --version` reports 20 or newer.
+
+Cvolo searches for `clang` in this order: the compiler directory, its `tooling/` directory (and `tooling/<rid>/`), `~/.cvolo/tooling` (and its `<rid>/` subdirectory), `PATH`, then standard LLVM install locations.
+
+#### Debian / Ubuntu
+
+```bash
+sudo apt-get update
+sudo apt-get install -y wget
+wget https://apt.llvm.org/llvm.sh
+chmod +x llvm.sh
+sudo ./llvm.sh 20
+sudo apt-get install -y clang-20 lld-20
+sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-20 100
+sudo update-alternatives --install /usr/bin/ld.lld ld.lld /usr/bin/ld.lld-20 100
+clang --version
+```
+
+If `clang --version` still reports an older version, add the directory containing `clang-20` to `PATH` or symlink it as `clang` next to the Cvolo executable. Alternatively, unpack an official LLVM 20 or newer Linux release and place its `clang` executable in the compiler directory or `tooling/` with the matching linker available to clang.
 
 ### Building the Compiler
 1. Clone the repository:

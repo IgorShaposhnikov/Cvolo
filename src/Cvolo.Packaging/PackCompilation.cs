@@ -294,10 +294,19 @@ public sealed class PackCompileResult : IDisposable
 	/// </returns>
 	private static string RequireClang()
 	{
-		var message = "No clang compiler found. Install clang on PATH or place a bundled clang next to the compiler host.";
+		var clangPath = ClangTool.ResolvePath();
+		if (clangPath is null)
+		{
+			var message = $"No clang compiler found. Install LLVM/Clang {ClangTool.RequiredLlvmMajorVersion}.x on PATH or place a bundled clang in the compiler directory or tooling directory.";
 
-		return ClangTool.ResolvePath()
-			?? throw new InvalidOperationException(message);
+			throw new InvalidOperationException(message);
+		}
+
+		var versionFailureMessage = ClangTool.ValidateVersion(clangPath);
+		if (versionFailureMessage is not null)
+			throw new InvalidOperationException(versionFailureMessage);
+
+		return clangPath;
 	}
 
 	/// <summary>

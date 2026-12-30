@@ -34,9 +34,9 @@ namespace Cvolo.Drivers;
 internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDriver
 {
 	/// <summary>
-	/// Linker executables searched on PATH when no bundled clang is available.
+	/// Fallback linker executables searched on PATH when clang is unavailable.
 	/// </summary>
-	private static readonly string[] _linkerCandidates = ["clang", "gcc", "g++"];
+	private static readonly string[] _linkerCandidates = ["gcc", "g++"];
 
 	/// <summary>
 	/// Compatibility marker; executable builds always consume verified MIR.
@@ -811,12 +811,19 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// 7. Resolve target linker path
 		string? linkerPath = null;
 		string? linkerName = null;
-		var localClangName = OperatingSystem.IsWindows() ? "clang.exe" : "clang";
-		var localClangPath = Path.Combine(AppContext.BaseDirectory, localClangName);
-		if (File.Exists(localClangPath))
+		var clangPath = ClangTool.ResolvePath();
+		if (clangPath is not null)
 		{
-			linkerPath = localClangPath;
-			linkerName = "bundled-clang";
+			var versionFailureMessage = ClangTool.ValidateVersion(clangPath);
+			if (versionFailureMessage is not null)
+			{
+				reporter.ReportSynthetic(null, "error", versionFailureMessage, path);
+
+				return 1;
+			}
+
+			linkerPath = clangPath;
+			linkerName = ClangTool.IsBundledPath(clangPath) ? "bundled-clang" : "clang";
 		}
 		else
 		{
