@@ -613,7 +613,8 @@ internal sealed class MirScalarModulePlan
 					case HirSliceShape slice:
 						var hasScalarSliceElement = ScalarPrimitiveFacts.IsScalar(slice.Element)
 							|| slice.Element.Equals(TypeSymbol.String.Identity)
-							|| graph.StorageShapes.GetValueOrDefault(slice.Element) is HirEnumShape;
+							|| graph.StorageShapes.GetValueOrDefault(slice.Element) is HirEnumShape or HirOptionShape;
+
 						if (!hasScalarSliceElement)
 						{
 							return false;

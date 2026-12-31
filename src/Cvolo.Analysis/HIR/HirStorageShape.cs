@@ -162,7 +162,7 @@ internal static class HirCopyableCallValue
 	/// </summary>
 	internal static bool SupportsOrdinaryStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true, includeStrings: true, includeReferences: true);
+		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true, includeStrings: true, includeReferences: true, includeSlices: true);
 	}
 
 	/// <summary>
@@ -325,7 +325,7 @@ internal static class HirCopyableCallValue
 	/// Checks the shared copyable storage domain using the caller-selected
 	/// inclusion flags for enums, tagged storage, strings, and references.
 	/// </summary>
-	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage, bool includeStrings, bool includeReferences = false)
+	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage, bool includeStrings, bool includeReferences = false, bool includeSlices = false)
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
@@ -415,6 +415,14 @@ internal static class HirCopyableCallValue
 					if (includeTaggedStorage)
 					{
 						valid = IsValidArray(array);
+					}
+
+					break;
+
+				case HirSliceShape slice:
+					if (includeSlices)
+					{
+						valid = IsValidSlice(slice);
 					}
 
 					break;
@@ -529,6 +537,30 @@ internal static class HirCopyableCallValue
 				}
 
 				return Visit(array.Element);
+			}
+
+			// <summary>
+			// Checks that a slice shape matches its candidate and admits scalar,
+			// string, enum, or finite option element storage.
+			// </summary>
+			bool IsValidSlice(HirSliceShape slice)
+			{
+				if (!slice.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (ScalarPrimitiveFacts.IsScalar(slice.Element) || slice.Element.Equals(TypeSymbol.String.Identity))
+				{
+					return true;
+				}
+
+				if (shapes.GetValueOrDefault(slice.Element) is not (HirEnumShape or HirOptionShape))
+				{
+					return false;
+				}
+
+				return Visit(slice.Element);
 			}
 
 			// <summary>

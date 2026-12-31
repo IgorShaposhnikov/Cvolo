@@ -275,7 +275,7 @@ internal static class MirTypeContracts
 						return true;
 					}
 
-					if (shapes.GetValueOrDefault(slice.Element) is not HirEnumShape)
+					if (shapes.GetValueOrDefault(slice.Element) is not (HirEnumShape or HirOptionShape))
 					{
 						return false;
 					}

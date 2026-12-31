@@ -1,0 +1,49 @@
+using System;
+
+void Show(int[] s)
+{
+    int[]? slot = s;
+    if (slot is Some view)
+	{
+        Console.WriteLine(view.Length);
+        Console.WriteLine(view[1]);
+    }
+}
+
+int main() {
+    int[3] fixed = { 4, 5, 6 };
+    Show(fixed);
+
+    int[]? none = Option.None;
+    if (none is None)
+	{
+        Console.WriteLine("none");
+    }
+
+    var int?[] values = heap int?[3];
+    values[0] = 10;
+    values[1] = Option.None;
+    values[2] = 30;
+
+    Console.WriteLine(values[0] ?? 0);
+
+	foreach (var value in values)
+	{
+        if (value is Some item)
+		{
+            Console.WriteLine(item);
+        }
+		else
+		{
+            Console.WriteLine("empty");
+        }
+    }
+
+    int?[]? outer = values;
+    if (outer is Some inner)
+	{
+        Console.WriteLine(inner.Length);
+    }
+
+    return 0;
+}

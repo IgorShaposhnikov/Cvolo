@@ -1089,7 +1089,8 @@ internal sealed class ScalarHirBuilder(
 	}
 
 	/// <summary>
-	/// Captures non-owning slice transport with a concrete scalar element.
+	/// Captures non-owning slice transport with a scalar, string, enum, or
+	/// finite option element.
 	/// Heap allocation and returned slice lifetime are not admitted here.
 	/// </summary>
 	private bool CaptureSlice(TypeSymbol type)
@@ -1101,7 +1102,7 @@ internal sealed class ScalarHirBuilder(
 
 		if (!IsScalar(slice.ElementType) && !slice.ElementType.Equals(TypeSymbol.String))
 		{
-			if (!CaptureEnum(slice.ElementType))
+			if (!CaptureEnum(slice.ElementType) && !CaptureOption(slice.ElementType))
 			{
 				return false;
 			}
@@ -2310,7 +2311,7 @@ internal sealed class ScalarHirBuilder(
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 		{
-			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape or HirRawPointerShape;
+			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape or HirRawPointerShape or HirSliceShape;
 		}
 
 		if (type is EnumTypeSymbol)
@@ -2326,6 +2327,11 @@ internal sealed class ScalarHirBuilder(
 		if (type is RawPointerTypeSymbol)
 		{
 			return CaptureRawPointer(type);
+		}
+
+		if (type is SliceTypeSymbol)
+		{
+			return CaptureSlice(type);
 		}
 
 		if (type is UnionTypeSymbol union)

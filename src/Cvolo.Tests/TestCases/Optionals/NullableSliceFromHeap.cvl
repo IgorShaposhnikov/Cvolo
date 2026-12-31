@@ -1,0 +1,25 @@
+using System;
+
+int main() {
+    var int[] data = heap int[3];
+    data[0] = 7;
+    data[1] = 8;
+    data[2] = 9;
+
+    int[]? slot = data;
+	if (slot is Some view)
+	{
+        Console.WriteLine(view[0] + view[2]);
+        view[1] = 20;
+    }
+
+    Console.WriteLine(data[1]);
+
+    int[]? none = Option.None;
+	if (none is None)
+	{
+        Console.WriteLine("none");
+    }
+
+    return 0;
+}

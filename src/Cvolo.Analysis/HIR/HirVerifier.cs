@@ -1157,11 +1157,6 @@ internal static class HirVerifier
 				return false;
 			}
 
-			if (!parameter && !local.IsHeapAllocated && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape)
-			{
-				return false;
-			}
-
 			var thunkContext = body.ForwardingThunk?.ContextReceiver == local.Id;
 			if (thunkContext)
 			{
@@ -1467,7 +1462,7 @@ internal static class HirVerifier
 
 				if (used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true })
 				{
-					if (operation is not (HirSliceIndexPlace or HirSliceLength or HirReturn))
+					if (operation is not (HirSliceIndexPlace or HirSliceLength or HirReturn or HirForeach or HirOptionValue))
 					{
 						return null;
 					}
@@ -6471,7 +6466,8 @@ internal static class HirVerifier
 
 		if (operation is HirForeach loop && loop.Collection == id && !loop.Selection.IsReferenceBinding)
 		{
-			if (body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirSliceShape slice && IsScalar(slice.Element))
+			if (body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirSliceShape slice
+				&& IsIterableSliceElement(slice.Element))
 			{
 				return false;
 			}
@@ -6493,6 +6489,20 @@ internal static class HirVerifier
 		}
 
 		return true;
+
+		// <summary>
+		// Checks that a heap slice can be iterated by value without transferring
+		// or publishing its allocation.
+		// </summary>
+		bool IsIterableSliceElement(TypeIdentity element)
+		{
+			if (IsScalar(element) || element.Equals(TypeSymbol.String.Identity))
+			{
+				return true;
+			}
+
+			return body.StorageShapes.GetValueOrDefault(element) is HirEnumShape or HirOptionShape;
+		}
 	}
 
 	/// <summary>
@@ -7223,7 +7233,7 @@ internal static class HirVerifier
 
 		// <summary>
 		// Checks that a slice shape matches its element type and admits scalar,
-		// string, or validated enum element storage.
+		// string, validated enum, or validated option element storage.
 		// </summary>
 		bool IsValidSliceShape(TypeIdentity type, HirSliceShape slice)
 		{
@@ -7242,7 +7252,7 @@ internal static class HirVerifier
 				return true;
 			}
 
-			if (body.StorageShapes.GetValueOrDefault(slice.Element) is not HirEnumShape)
+			if (body.StorageShapes.GetValueOrDefault(slice.Element) is not (HirEnumShape or HirOptionShape))
 			{
 				return false;
 			}

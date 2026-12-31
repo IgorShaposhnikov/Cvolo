@@ -13,6 +13,8 @@ public sealed partial class OptionalsTests : CompilerTestBase
 	[InlineData("OptionalDefault", "none")]
 	[InlineData("OptionalBareDefault", "0\nnone")]
 	[InlineData("OptionalRefNpo", "val: 7")]
+	[InlineData("NullableSliceStates", "3\n5\nnone\n10\n10\nempty\n30\n3")]
+	[InlineData("NullableSliceFromHeap", "16\n20\nnone")]
 	public void Execution_Success(string caseName, string expected)
 	{
 		var fileName = $"Optionals/{caseName}.cvl";
